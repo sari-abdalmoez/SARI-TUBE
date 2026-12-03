@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -40,6 +41,11 @@ import kotlinx.coroutines.isActive
 
 /** A failure shown on the error panel. [canOpenBrowser] offers the page in the embedded browser by choice. */
 private data class StreamError(val message: String, val canOpenBrowser: Boolean)
+
+/** Watchdog limits. Each one separates a slow source from one that has actually stopped. */
+private const val PREPARE_LIMIT_MS = 45_000L
+private const val BUFFER_LIMIT_MS = 30_000L
+private const val PICTURE_LIMIT_MS = 20_000L
 
 /**
  * Plays a web page (for example a search result). It extracts the media URL, plays it, and handles the
@@ -103,7 +109,15 @@ fun StreamPlayer(
             player = null
             return@DisposableEffect onDispose { }
         }
-        val p = PlaybackResolver.createPlayer(context, stream, resumeMs)
+        val p = try {
+            PlaybackResolver.createPlayer(context, stream, resumeMs)
+        } catch (e: Exception) {
+            // A bad address must not crash the screen; the error panel offers the browser instead.
+            session = null
+            player = null
+            streamError = StreamError("تعذّر تجهيز المشغل لهذا المصدر.", canOpenBrowser = true)
+            return@DisposableEffect onDispose { }
+        }
         player = p
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
@@ -136,10 +150,15 @@ fun StreamPlayer(
         }
     }
 
-    // Watchdog. A source that buffers for too long, or plays sound while no picture arrives,
-    // is reported as an error instead of leaving the spinner or a black screen forever.
+    // Watchdog. It checks three phases separately, so a slow source is not stopped early:
+    // - preparation: the source is still opening (allowed up to PREPARE_LIMIT_MS);
+    // - buffering: playback has started and then stalls (stops after BUFFER_LIMIT_MS without progress);
+    // - picture: sound plays but no frame size arrives (allowed up to PICTURE_LIMIT_MS, since the
+    //   size can be reported late on low-end devices). Audio-only media is reported as such.
     LaunchedEffect(player) {
         val p = player ?: return@LaunchedEffect
+        val startedAt = System.currentTimeMillis()
+        var everReady = false
         var bufferingSince = 0L
         var playingSince = 0L
         while (isActive) {
@@ -147,12 +166,21 @@ fun StreamPlayer(
             if (playerError != null) return@LaunchedEffect
             val now = System.currentTimeMillis()
 
-            bufferingSince = if (p.playbackState == Player.STATE_BUFFERING) {
+            if (!everReady) {
+                if (p.playbackState == Player.STATE_READY) {
+                    everReady = true
+                } else if (now - startedAt > PREPARE_LIMIT_MS) {
+                    playerError = "المصدر لم يبدأ التحميل في الوقت المحدد. أعد المحاولة أو اختر نتيجة أخرى."
+                    return@LaunchedEffect
+                }
+            }
+
+            bufferingSince = if (everReady && p.playbackState == Player.STATE_BUFFERING) {
                 if (bufferingSince == 0L) now else bufferingSince
             } else {
                 0L
             }
-            if (bufferingSince != 0L && now - bufferingSince > 30_000L) {
+            if (bufferingSince != 0L && now - bufferingSince > BUFFER_LIMIT_MS) {
                 playerError = "المصدر لا يرسل بيانات كافية. أعد المحاولة أو اختر نتيجة أخرى."
                 return@LaunchedEffect
             }
@@ -162,8 +190,12 @@ fun StreamPlayer(
             } else {
                 0L
             }
-            if (playingSince != 0L && now - playingSince > 8_000L && p.videoSize.width == 0) {
-                playerError = "يعمل الصوت لكن لا توجد صورة في هذا المصدر. جرّب نتيجة أخرى."
+            if (playingSince != 0L && now - playingSince > PICTURE_LIMIT_MS && p.videoSize.width == 0) {
+                playerError = if (p.currentTracks.containsType(C.TRACK_TYPE_VIDEO)) {
+                    "الفيديو لم يظهر من هذا المصدر. جرّب نتيجة أخرى."
+                } else {
+                    "يعمل الصوت لكن لا توجد صورة في هذا المصدر. جرّب نتيجة أخرى."
+                }
                 return@LaunchedEffect
             }
         }

@@ -20,6 +20,9 @@ class YtBlockedException(message: String) : YtDlpException(message)
 /** HTTP 403 may be caused by an outdated extractor. */
 class YtHttp403Exception(message: String) : YtDlpException(message)
 
+/** The site changed its page or player, so yt-dlp no longer reads it. Only this case refreshes yt-dlp. */
+class YtExtractorBreakException(message: String) : YtDlpException(message)
+
 /**
  * Downloads one item with yt-dlp.
  *
@@ -180,6 +183,9 @@ object YtDlpDownloader {
                 YtHttp403Exception("رفض الموقع الطلب (403)، سيتم تحديث محرك الاستخراج وإعادة المحاولة")
             raw.contains("SSL", true) ->
                 YtDlpException("تعذّر التحقق من شهادة SSL للموقع")
+            raw.contains("Unable to extract", true) || raw.contains("nsig", true) ||
+                raw.contains("Requested format is not available", true) ->
+                YtExtractorBreakException("تغيّر تصميم الموقع ولم يعد المستخرج يقرؤه، جرّب تحديث المحرك")
             else -> YtDlpException("فشل الاستخراج: $firstLine")
         }
     }

@@ -55,6 +55,7 @@ import com.sari.tube.engine.MetadataSearch
 import com.sari.tube.engine.SeasonInfo
 import com.sari.tube.engine.UnifiedMediaItem
 import com.sari.tube.engine.VideoItem
+import com.sari.tube.engine.WatchTarget
 import com.sari.tube.engine.WebSearch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -198,7 +199,7 @@ fun MediaCard(item: UnifiedMediaItem, onClick: () -> Unit) {
 fun MediaDetailPanel(
     item: UnifiedMediaItem,
     onBack: () -> Unit,
-    onWatch: (query: String, title: String) -> Unit,
+    onWatch: (target: WatchTarget) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var details by remember(item) { mutableStateOf<MediaDetails?>(null) }
@@ -306,7 +307,11 @@ fun MediaDetailPanel(
 
         Spacer(Modifier.height(16.dp))
         Button(
-            onClick = { onWatch(watchQuery(item, null, null), item.title) },
+            onClick = {
+                // Films are matched by year when the source gives one. Series are watched by episode.
+                val year = if (item.kind == MetaKind.MOVIE) item.year else null
+                onWatch(WatchTarget(title = item.title, year = year, altTitles = item.altTitles))
+            },
             modifier = Modifier.fillMaxWidth()
         ) {
             Icon(Icons.Filled.PlayArrow, contentDescription = null)
@@ -329,8 +334,12 @@ fun MediaDetailPanel(
                         error = episodesError,
                         onWatch = { ep ->
                             onWatch(
-                                watchQuery(item, season.number, ep.number),
-                                "${item.title} S${season.number}E${ep.number}"
+                                WatchTarget(
+                                    title = item.title,
+                                    season = season.number,
+                                    episode = ep.number,
+                                    altTitles = item.altTitles
+                                )
                             )
                         }
                     )
@@ -348,29 +357,31 @@ fun MediaDetailPanel(
  */
 @Composable
 fun WatchResultsPanel(
-    query: String,
+    target: WatchTarget,
     onBack: () -> Unit,
     onPlay: (VideoItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var verified by remember(query) { mutableStateOf<List<VideoItem>?>(null) }
-    var unverified by remember(query) { mutableStateOf<List<VideoItem>>(emptyList()) }
-    var rejected by remember(query) { mutableIntStateOf(0) }
-    var error by remember(query) { mutableStateOf<String?>(null) }
-    var loading by remember(query) { mutableStateOf(true) }
-    var attempt by remember(query) { mutableIntStateOf(0) }
+    var verified by remember(target) { mutableStateOf<List<VideoItem>?>(null) }
+    var unverified by remember(target) { mutableStateOf<List<VideoItem>>(emptyList()) }
+    var unconfirmed by remember(target) { mutableStateOf<List<VideoItem>>(emptyList()) }
+    var rejected by remember(target) { mutableIntStateOf(0) }
+    var error by remember(target) { mutableStateOf<String?>(null) }
+    var loading by remember(target) { mutableStateOf(true) }
+    var attempt by remember(target) { mutableIntStateOf(0) }
 
     // Runs only while this screen is shown: leaving the screen cancels the search and the page checks.
-    LaunchedEffect(query, attempt) {
+    LaunchedEffect(target, attempt) {
         loading = true
         error = null
         verified = null
         try {
             // Only pages with a verified video are listed as playable. The rest are shown as unverified
             // or left out, depending on the reason.
-            val scan = WebSearch.searchPlayable(query)
+            val scan = WebSearch.searchPlayable(target.label(), target = target)
             verified = scan.playable
             unverified = scan.uncertain
+            unconfirmed = scan.unconfirmed
             rejected = scan.rejected
         } catch (e: CancellationException) {
             throw e
@@ -388,7 +399,7 @@ fun WatchResultsPanel(
             }
             Column(Modifier.weight(1f)) {
                 Text("نتائج المشاهدة", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
-                Text(query, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(target.label(), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         Text(
@@ -433,7 +444,7 @@ fun WatchResultsPanel(
                             )
                         }
                     }
-                    if (good.isEmpty() && unverified.isEmpty()) {
+                    if (good.isEmpty() && unverified.isEmpty() && unconfirmed.isEmpty()) {
                         item {
                             Text(
                                 "لم نجد صفحات تحتوي فيديو قابلاً للتشغيل. جرّب بحثاً آخر.",
@@ -444,6 +455,20 @@ fun WatchResultsPanel(
                         }
                     }
                     items(good, key = { it.id }) { r -> WatchRow(r, verified = true, onPlay = onPlay) }
+                    if (unconfirmed.isNotEmpty()) {
+                        item {
+                            Text(
+                                "فيديو موجود، لكن لم نجد ما يؤكد أنه الحلقة المطلوبة",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(top = 8.dp)
+                            )
+                        }
+                        items(unconfirmed, key = { "c_${it.id}" }) { r ->
+                            WatchRow(r, verified = false, onPlay = onPlay, note = "رقم الحلقة غير مؤكد")
+                        }
+                    }
                     if (unverified.isNotEmpty()) {
                         item {
                             Text(
@@ -463,7 +488,7 @@ fun WatchResultsPanel(
 }
 
 @Composable
-private fun WatchRow(item: VideoItem, verified: Boolean, onPlay: (VideoItem) -> Unit) {
+private fun WatchRow(item: VideoItem, verified: Boolean, onPlay: (VideoItem) -> Unit, note: String? = null) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -482,7 +507,11 @@ private fun WatchRow(item: VideoItem, verified: Boolean, onPlay: (VideoItem) -> 
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            if (verified) item.channel else "${item.channel} • غير متحقق منها بعد",
+            when {
+                note != null -> "${item.channel} • $note"
+                verified -> item.channel
+                else -> "${item.channel} • غير متحقق منها بعد"
+            },
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 12.sp,
             maxLines = 1
@@ -633,14 +662,4 @@ private fun serviceName(service: MetaService): String = when (service) {
     MetaService.TMDB -> "TMDB"
     MetaService.ANILIST -> "AniList"
     MetaService.TVMAZE -> "TVMaze"
-}
-
-/** Query sent to the web search. Episodes use their season and number; films use the year. */
-private fun watchQuery(item: UnifiedMediaItem, season: Int?, episode: Int?): String {
-    val tail = if (season != null && episode != null) {
-        String.format(Locale.US, " S%02dE%02d", season, episode)
-    } else {
-        item.year?.let { " $it" }.orEmpty()
-    }
-    return "${item.title}$tail مشاهدة"
 }

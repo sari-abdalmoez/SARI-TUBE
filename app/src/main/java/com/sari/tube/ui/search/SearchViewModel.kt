@@ -3,17 +3,16 @@ package com.sari.tube.ui.search
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.sari.tube.engine.SearchException
-import com.sari.tube.engine.VideoItem
-import com.sari.tube.engine.WebSearch
 import com.sari.tube.engine.MetaKind
 import com.sari.tube.engine.MetaService
+import com.sari.tube.engine.SearchException
 import com.sari.tube.engine.UnifiedMediaItem
-import androidx.lifecycle.SavedStateHandle
-import org.json.JSONArray
-import org.json.JSONObject
+import com.sari.tube.engine.VideoItem
+import com.sari.tube.engine.WatchTarget
+import com.sari.tube.engine.WebSearch
 import com.sari.tube.engine.YtDlpSearch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -21,6 +20,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 
 enum class SearchTab(val label: String) {
     ALL("الكل"),
@@ -48,10 +49,11 @@ sealed interface SearchUiState {
  * (common when the app is in the background). It is cleared only when the app is closed.
  */
 class SearchViewModel(private val saved: SavedStateHandle) : ViewModel() {
-    /** True while the next batch of YouTube results is loading. */
+    /** True while the next batch of results is loading. */
     var loadingMore by mutableStateOf(false)
         private set
 
+    /** Number of YouTube results requested for the current query. Grows by one batch per page. */
     private var limit = BATCH
 
     var query by mutableStateOf(saved.get<String>(KEY_QUERY).orEmpty())
@@ -67,8 +69,8 @@ class SearchViewModel(private val saved: SavedStateHandle) : ViewModel() {
     var openMedia by mutableStateOf(SavedItems.media(saved.get<String>(KEY_MEDIA)))
         private set
 
-    /** Query whose web results are shown while the user picks a page to watch. */
-    var watchQuery by mutableStateOf(saved.get<String>(KEY_WATCH))
+    /** Film or episode whose web results are shown while the user picks a page to watch. */
+    var watchTarget by mutableStateOf(SavedItems.watch(saved.get<String>(KEY_WATCH)))
         private set
 
     /** Result the player is showing. */
@@ -80,9 +82,9 @@ class SearchViewModel(private val saved: SavedStateHandle) : ViewModel() {
         saved[KEY_MEDIA] = item?.let { SavedItems.mediaJson(it) }
     }
 
-    fun setWatch(value: String?) {
-        watchQuery = value
-        saved[KEY_WATCH] = value
+    fun setWatch(value: WatchTarget?) {
+        watchTarget = value
+        saved[KEY_WATCH] = value?.let { SavedItems.watchJson(it) }
     }
 
     fun playVideo(item: VideoItem?) {
@@ -94,7 +96,13 @@ class SearchViewModel(private val saved: SavedStateHandle) : ViewModel() {
         private set
 
     private var searchJob: Job? = null
+    private var loadMoreJob: Job? = null
     private var debounceJob: Job? = null
+
+    /**
+     * Incremented whenever the query, tab or batch changes. A result is shown only if it was requested
+     * under the current value, so an old search can never replace the results of a newer one.
+     */
     private var requestSeq = 0
 
     private val cache = object : LinkedHashMap<String, List<VideoItem>>(24, 0.75f, true) {
@@ -103,17 +111,28 @@ class SearchViewModel(private val saved: SavedStateHandle) : ViewModel() {
         ): Boolean = size > 24
     }
 
+    /** Cancels any search or next-page load in progress and makes its results stale. */
+    private fun invalidateRunning() {
+        requestSeq++
+        searchJob?.cancel()
+        loadMoreJob?.cancel()
+        loadingMore = false
+        limit = BATCH
+    }
+
     fun onQueryChange(value: String) {
         query = value
         saved[KEY_QUERY] = value
         debounceJob?.cancel()
+        // Results for the previous query leave the screen at once, so they never linger while typing.
+        invalidateRunning()
 
         if (value.isBlank() || !tab.searchable) {
-            searchJob?.cancel()
             state = SearchUiState.Idle
             return
         }
 
+        state = SearchUiState.Loading
         debounceJob = viewModelScope.launch {
             delay(300)
             submit()
@@ -121,26 +140,25 @@ class SearchViewModel(private val saved: SavedStateHandle) : ViewModel() {
     }
 
     fun onTabSelected(selected: SearchTab) {
-        limit = BATCH
+        debounceJob?.cancel()
+        invalidateRunning()
         tab = selected
         saved[KEY_TAB] = selected.name
-        debounceJob?.cancel()
-        searchJob?.cancel()
 
-        if (!selected.searchable) {
-            state = SearchUiState.Idle
-        } else if (query.isNotBlank()) {
-            submit()
+        when {
+            !selected.searchable -> state = SearchUiState.Idle
+            query.isNotBlank() -> submit()
+            else -> state = SearchUiState.Idle
         }
     }
 
     fun startSearch(q: String) {
+        debounceJob?.cancel()
+        invalidateRunning()
         query = q
         saved[KEY_QUERY] = q
-        limit = BATCH
         tab = SearchTab.ALL
         saved[KEY_TAB] = SearchTab.ALL.name
-        debounceJob?.cancel()
         submit()
     }
 
@@ -150,55 +168,64 @@ class SearchViewModel(private val saved: SavedStateHandle) : ViewModel() {
         if (q.isEmpty() || !selectedTab.searchable) return
 
         searchJob?.cancel()
+        loadMoreJob?.cancel()
+        loadingMore = false
         val seq = ++requestSeq
         val cacheKey = "${selectedTab.name}:${q.lowercase()}"
 
-        cache[cacheKey]?.let {
-            state = SearchUiState.Ready(it, hasMoreFor(it))
+        cache[cacheKey]?.let { cached ->
+            // Keep the batch size the cached list was built with, so paging continues from there.
+            limit = maxOf(BATCH, cached.count { isYoutube(it) })
+            state = SearchUiState.Ready(cached, hasMoreFor(cached))
             return
         }
 
+        limit = BATCH
         state = SearchUiState.Loading
         searchJob = viewModelScope.launch {
             try {
                 val items = loadResults(q, selectedTab, limit)
+                if (seq != requestSeq) return@launch
                 cache[cacheKey] = items
-                if (seq == requestSeq) state = SearchUiState.Ready(items, hasMoreFor(items))
+                state = SearchUiState.Ready(items, hasMoreFor(items))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: SearchException) {
-                if (seq == requestSeq) {
-                    state = SearchUiState.Failed(e.message ?: "فشل البحث")
-                }
+                if (seq == requestSeq) state = SearchUiState.Failed(e.message ?: "فشل البحث")
             } catch (e: Exception) {
-                if (seq == requestSeq) {
-                    state = SearchUiState.Failed("تعذّر إكمال البحث: ${e.message}")
-                }
+                if (seq == requestSeq) state = SearchUiState.Failed("تعذّر إكمال البحث: ${e.message}")
             }
         }
     }
 
-    /** Loads the next batch of YouTube results. The list keeps what is already shown if this fails. */
+    /**
+     * Loads the next batch. The shown list stays in place while it loads, and the result is applied only
+     * if the query and tab are still the ones it was requested for. A failed batch keeps the shown list.
+     */
     fun loadMore() {
         val ready = state as? SearchUiState.Ready ?: return
-        if (!ready.hasMore || loadingMore) return
+        if (!ready.hasMore || loadingMore || loadMoreJob?.isActive == true) return
+
         val q = query.trim()
         val selectedTab = tab
         val cacheKey = "${selectedTab.name}:${q.lowercase()}"
         val seq = requestSeq
+        val nextLimit = limit + BATCH
         loadingMore = true
-        limit += BATCH
-        viewModelScope.launch {
+
+        loadMoreJob = viewModelScope.launch {
             try {
-                val items = loadResults(q, selectedTab, limit)
+                val items = loadResults(q, selectedTab, nextLimit)
+                if (seq != requestSeq) return@launch
+                limit = nextLimit
                 cache[cacheKey] = items
-                if (seq == requestSeq) state = SearchUiState.Ready(items, hasMoreFor(items))
+                state = SearchUiState.Ready(items, hasMoreFor(items))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                limit -= BATCH
+                // Keep the results already on screen. The user can scroll again to retry.
             } finally {
-                loadingMore = false
+                if (seq == requestSeq) loadingMore = false
             }
         }
     }
@@ -268,6 +295,7 @@ class SearchViewModel(private val saved: SavedStateHandle) : ViewModel() {
 
     override fun onCleared() {
         searchJob?.cancel()
+        loadMoreJob?.cancel()
         debounceJob?.cancel()
         super.onCleared()
     }
@@ -328,6 +356,29 @@ internal object SavedItems {
                 overview = o.optString("overview"),
                 posterUrl = if (o.isNull("posterUrl")) null else o.getString("posterUrl"),
                 rating = if (o.isNull("rating")) null else o.getDouble("rating")
+            )
+        }.getOrNull()
+    }
+
+    fun watchJson(t: WatchTarget): String = JSONObject()
+        .put("title", t.title)
+        .put("year", t.year ?: JSONObject.NULL)
+        .put("season", t.season ?: JSONObject.NULL)
+        .put("episode", t.episode ?: JSONObject.NULL)
+        .put("altTitles", JSONArray(t.altTitles))
+        .toString()
+
+    fun watch(json: String?): WatchTarget? {
+        if (json == null) return null
+        return runCatching {
+            val o = JSONObject(json)
+            val alt = o.optJSONArray("altTitles") ?: JSONArray()
+            WatchTarget(
+                title = o.getString("title"),
+                year = if (o.isNull("year")) null else o.getInt("year"),
+                season = if (o.isNull("season")) null else o.getInt("season"),
+                episode = if (o.isNull("episode")) null else o.getInt("episode"),
+                altTitles = (0 until alt.length()).map { alt.getString(it) }
             )
         }.getOrNull()
     }

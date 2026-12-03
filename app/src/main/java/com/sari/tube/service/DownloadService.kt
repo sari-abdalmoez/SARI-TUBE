@@ -27,6 +27,7 @@ import com.sari.tube.engine.YtDlpEngine
 import com.sari.tube.engine.YtDlpUpdater
 import com.sari.tube.engine.YtHttp403Exception
 import com.sari.tube.engine.YtDlpException
+import com.sari.tube.engine.YtExtractorBreakException
 import com.sari.tube.storage.HistoryStore
 import com.sari.tube.storage.PublicSaver
 import kotlinx.coroutines.CoroutineScope
@@ -149,21 +150,25 @@ class DownloadService : Service() {
     private suspend fun downloadSmart(
         id: Int, input: String, url: String, control: DownloadControl, selector: String, audioOnly: Boolean
     ) {
-        try {
+        val ytFailure: YtDlpException = try {
             downloadWithYtDlp(id, url, control, selector, audioOnly)
+            return
         } catch (e: DownloadCancelledException) {
             throw e
         } catch (e: YtBlockedException) {
             throw e
         } catch (e: YtDlpException) {
-            // Any extraction failure first refreshes yt-dlp, because sites change their pages often.
-            // Refresh the bundled yt-dlp extractor, then retry the same URL once.
+            e
+        }
+
+        // Only an extractor break (the site changed, or refused the request with 403) justifies
+        // refreshing yt-dlp. Rate limits, timeouts and other network failures are reported as they are.
+        var failure: YtDlpException = ytFailure
+        if (isExtractorBreak(ytFailure)) {
             val updateStatus = YtDlpUpdater.forceUpdate(this)
-            Log.w(TAG, "HTTP 403; extractor refresh result: $updateStatus")
-
-            var failure: YtDlpException = e
-
+            Log.w(TAG, "extractor break (${ytFailure.javaClass.simpleName}); engine refresh: $updateStatus")
             if (updateStatus.startsWith("update:")) {
+                // Retry the same URL once with the refreshed extractor.
                 try {
                     downloadWithYtDlp(id, url, control, selector, audioOnly)
                     return
@@ -177,32 +182,25 @@ class DownloadService : Service() {
                     Log.w(TAG, "yt-dlp retry failed: ${retry.message}")
                 }
             } else {
-                failure = YtDlpException(
-                    "${e.message} (تعذر تحديث المحرك: $updateStatus)"
-                )
+                failure = YtDlpException("${ytFailure.message} (تعذر تحديث المحرك: $updateStatus)")
             }
+        } else {
+            Log.w(TAG, "yt-dlp failed without an extractor break; engine not updated: ${ytFailure.message}")
+        }
 
-            // The fallback is allowed only for a verified direct media URL.
-            try {
-                downloadDirect(id, input, control)
-            } catch (fallback: DownloadCancelledException) {
-                throw fallback
-            } catch (fallback: Exception) {
-                throw IOException(
-                    "${failure.message}\nالمحرك الاحتياطي: ${fallback.message}"
-                )
-            }
-        } catch (e: YtDlpException) {
-            Log.w(TAG, "yt-dlp failed, using fallback engine: ${e.message}")
-            try {
-                downloadDirect(id, input, control)
-            } catch (fallback: DownloadCancelledException) {
-                throw fallback
-            } catch (fallback: Exception) {
-                throw IOException("${e.message}\nالمحرك الاحتياطي: ${fallback.message}")
-            }
+        // The fallback engine is allowed only for a verified direct media URL.
+        try {
+            downloadDirect(id, input, control)
+        } catch (fallback: DownloadCancelledException) {
+            throw fallback
+        } catch (fallback: Exception) {
+            throw IOException("${failure.message}\nالمحرك الاحتياطي: ${fallback.message}")
         }
     }
+
+    /** True when yt-dlp could not read the site any more. Network and rate-limit failures are not included. */
+    private fun isExtractorBreak(e: YtDlpException): Boolean =
+        e is YtHttp403Exception || e is YtExtractorBreakException
 
     private suspend fun downloadWithYtDlp(
         id: Int, url: String, control: DownloadControl, selector: String, audioOnly: Boolean

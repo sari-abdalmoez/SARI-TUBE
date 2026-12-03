@@ -66,9 +66,25 @@ object PageScraper {
 
     private val AD_MARKERS = listOf("doubleclick", "googlesyndication", "/ads/", "/advert", "adserver")
 
+    /** Frames read per page. Many pages hold an ad frame before the player, so several are tried. */
+    private const val MAX_FRAMES = 3
+
+    /** Frame addresses that are ads, comment widgets, captchas or maps. They never hold the player. */
+    private val FRAME_SKIP_MARKERS = listOf(
+        "doubleclick", "googlesyndication", "googleads", "adservice", "//ads.", "/ads/", "popads",
+        "adsterra", "exoclick", "disqus", "recaptcha", "facebook.com/plugins", "google.com/maps",
+        "youtube.com/embed"
+    )
+
+    /** Media addresses that are trailers or promos. They are not the film or episode itself. */
+    private val NON_FEATURE_MEDIA = Regex("""trailer|teaser|tr%C3%A1iler|tráiler|promo|preview|sample""", RegexOption.IGNORE_CASE)
+
     private data class Candidate(val url: String, val referer: String)
 
-    private class CachedCheck(val result: PageCheck, val at: Long)
+    /** Result of one page check plus the page's own title text, used to confirm the requested episode. */
+    data class PageInspection(val check: PageCheck, val evidence: String)
+
+    private class CachedCheck(val inspection: PageInspection, val at: Long)
 
     private val cache = object : LinkedHashMap<String, CachedCheck>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedCheck>?): Boolean =
@@ -85,7 +101,7 @@ object PageScraper {
         val doc = fetch(pageUrl, pageUrl) ?: return@withContext null
         val found = LinkedHashSet<Candidate>()
         collect(doc, pageUrl, found)
-        addFirstFrame(doc, pageUrl, found)
+        addPlayerFrames(doc, pageUrl, found)
 
         // HLS playlists first: they adapt to the connection and are the usual source of full episodes.
         val ordered = found.sortedByDescending { mediaPriority(it.url) }
@@ -107,56 +123,75 @@ object PageScraper {
         null
     }
 
+    /** Checks a page for a playable video. Network failures and server errors are not cached. */
+    suspend fun check(pageUrl: String): PageCheck = inspect(pageUrl).check
+
     /**
-     * Checks a page for a playable video. The result is cached for a short time; network failures are
-     * not cached, so a later check can still succeed.
+     * Checks a page and keeps its title text. The title is evidence for the episode, so the caller
+     * can tell a page about the requested episode from a generic page that also has a player.
      */
-    suspend fun check(pageUrl: String): PageCheck = withContext(Dispatchers.IO) {
+    suspend fun inspect(pageUrl: String): PageInspection = withContext(Dispatchers.IO) {
         cachedCheck(pageUrl)?.let { return@withContext it }
         val result = runCheck(pageUrl)
         rememberCheck(pageUrl, result)
         result
     }
 
-    private fun runCheck(pageUrl: String): PageCheck {
-        if (isDrmSite(pageUrl)) return PageCheck.DRM
+    private fun runCheck(pageUrl: String): PageInspection {
+        if (isDrmSite(pageUrl)) return PageInspection(PageCheck.DRM, "")
 
         val doc = try {
             connect(pageUrl, pageUrl)
         } catch (e: UnsupportedMimeTypeException) {
-            return PageCheck.NO_VIDEO
+            return PageInspection(PageCheck.NO_VIDEO, "")
         } catch (e: HttpStatusException) {
-            return if (e.statusCode == 401) PageCheck.LOGIN_REQUIRED else PageCheck.HTTP_ERROR
+            val status = if (e.statusCode == 401) PageCheck.LOGIN_REQUIRED else PageCheck.HTTP_ERROR
+            return PageInspection(status, "")
         } catch (e: IOException) {
-            return PageCheck.NETWORK_ERROR
+            return PageInspection(PageCheck.NETWORK_ERROR, "")
         } catch (e: Exception) {
-            return PageCheck.NETWORK_ERROR
+            return PageInspection(PageCheck.NETWORK_ERROR, "")
         }
 
         val html = doc.html()
-        if (DRM_MARKERS.any { html.contains(it, ignoreCase = true) }) return PageCheck.DRM
+        val evidence = evidenceOf(doc)
+        if (DRM_MARKERS.any { html.contains(it, ignoreCase = true) }) return PageInspection(PageCheck.DRM, evidence)
 
         val found = LinkedHashSet<Candidate>()
         collect(doc, pageUrl, found)
-        addFirstFrame(doc, pageUrl, found)
+        addPlayerFrames(doc, pageUrl, found)
         if (found.sortedByDescending { mediaPriority(it.url) }.take(MAX_CHECKS).any { verify(it.url, it.referer) }) {
-            return PageCheck.PLAYABLE
+            return PageInspection(PageCheck.PLAYABLE, evidence)
         }
 
         val hasPasswordField = doc.select("input[type=password]").isNotEmpty()
         val path = runCatching { URI(pageUrl).path.orEmpty() }.getOrDefault("")
-        if (hasPasswordField || LOGIN_PATH.containsMatchIn(path)) return PageCheck.LOGIN_REQUIRED
-        return PageCheck.NO_VIDEO
+        val status = if (hasPasswordField || LOGIN_PATH.containsMatchIn(path)) {
+            PageCheck.LOGIN_REQUIRED
+        } else {
+            PageCheck.NO_VIDEO
+        }
+        return PageInspection(status, evidence)
     }
 
-    private fun addFirstFrame(doc: Document, pageUrl: String, found: MutableSet<Candidate>) {
-        // Many sites put the player in an iframe, so the first frame is read too.
-        doc.select("iframe[src]").take(1).forEach { frame ->
-            val src = frame.absUrl("src")
-            if (src.startsWith("http")) {
-                fetch(src, pageUrl)?.let { collect(it, src, found) }
-            }
-        }
+    /** Title, Open Graph title, first heading and description. Body text is left out on purpose. */
+    private fun evidenceOf(doc: Document): String = listOfNotNull(
+        doc.title().takeIf { it.isNotBlank() },
+        doc.select("meta[property=og:title]").attr("content").takeIf { it.isNotBlank() },
+        doc.select("h1").firstOrNull()?.text()?.takeIf { it.isNotBlank() },
+        doc.select("meta[name=description]").attr("content").takeIf { it.isNotBlank() }
+    ).joinToString(" | ").take(600)
+
+    private fun addPlayerFrames(doc: Document, pageUrl: String, found: MutableSet<Candidate>) {
+        doc.select("iframe[src], iframe[data-src]")
+            .asSequence()
+            .map { frame -> frame.absUrl("src").ifBlank { frame.absUrl("data-src") } }
+            .filter { it.startsWith("http", ignoreCase = true) }
+            .filterNot { src -> FRAME_SKIP_MARKERS.any { src.contains(it, ignoreCase = true) } }
+            .filterNot { isDrmSite(it) }
+            .distinct()
+            .take(MAX_FRAMES)
+            .forEach { src -> fetch(src, pageUrl)?.let { collect(it, src, found) } }
     }
 
     private fun collect(doc: Document, base: String, out: MutableSet<Candidate>) {
@@ -190,6 +225,7 @@ object PageScraper {
     private fun addIfMedia(url: String, base: String, out: MutableSet<Candidate>) {
         if (!url.startsWith("http", ignoreCase = true) || !isMediaUrl(url)) return
         if (AD_MARKERS.any { url.contains(it, ignoreCase = true) }) return
+        if (NON_FEATURE_MEDIA.containsMatchIn(url)) return
         out += Candidate(url, base)
     }
 
@@ -253,20 +289,20 @@ object PageScraper {
         }
     }
 
-    private fun cachedCheck(url: String): PageCheck? = synchronized(cache) {
+    private fun cachedCheck(url: String): PageInspection? = synchronized(cache) {
         val entry = cache[url] ?: return null
         if (System.currentTimeMillis() - entry.at > CACHE_TTL_MS) {
             cache.remove(url)
             null
         } else {
-            entry.result
+            entry.inspection
         }
     }
 
-    private fun rememberCheck(url: String, result: PageCheck) {
+    private fun rememberCheck(url: String, inspection: PageInspection) {
         // Timeouts and server errors can change, so only definitive answers are kept.
-        if (result == PageCheck.NETWORK_ERROR || result == PageCheck.HTTP_ERROR) return
-        synchronized(cache) { cache[url] = CachedCheck(result, System.currentTimeMillis()) }
+        if (inspection.check == PageCheck.NETWORK_ERROR || inspection.check == PageCheck.HTTP_ERROR) return
+        synchronized(cache) { cache[url] = CachedCheck(inspection, System.currentTimeMillis()) }
     }
 
     private fun isHls(url: String) = url.contains(".m3u8", ignoreCase = true)

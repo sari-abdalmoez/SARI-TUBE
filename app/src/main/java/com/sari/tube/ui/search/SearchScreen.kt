@@ -80,6 +80,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.sari.tube.engine.UnifiedMediaItem
 import com.sari.tube.engine.VideoItem
+import com.sari.tube.engine.WatchTarget
 import com.sari.tube.ui.media.MediaDetailPanel
 import com.sari.tube.ui.media.MediaResultsPanel
 import com.sari.tube.ui.media.WatchResultsPanel
@@ -107,11 +108,14 @@ fun SearchScreen(
     // Back goes one step at a time: player -> watch results -> details -> results list.
     // Handlers declared later take priority, so the player is declared last.
     BackHandler(enabled = vm.openMedia != null) { vm.openMediaItem(null) }
-    BackHandler(enabled = vm.watchQuery != null) { vm.setWatch(null) }
+    BackHandler(enabled = vm.watchTarget != null) { vm.setWatch(null) }
     BackHandler(enabled = vm.playItem != null) { vm.playVideo(null) }
 
     val listState = rememberLazyListState()
-    val readyCount = (vm.state as? SearchUiState.Ready)?.items?.size ?: 0
+    // Only the items of the selected category count; the list end drives loading the next batch.
+    val visibleCount = (vm.state as? SearchUiState.Ready)
+        ?.let { visibleFor(vm.tab, it.items).size } ?: 0
+    val readyCount = visibleCount
     LaunchedEffect(listState, readyCount) {
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
             .collect { last -> if (readyCount > 0 && last >= readyCount - 2) vm.loadMore() }
@@ -161,7 +165,7 @@ fun SearchScreen(
         }
 
         val openItem = vm.playItem
-        val watch = vm.watchQuery
+        val watch = vm.watchTarget
         val media = vm.openMedia
         val panelModifier = Modifier.fillMaxWidth().weight(1f)
         if (openItem != null) {
@@ -175,7 +179,7 @@ fun SearchScreen(
             }
         } else if (watch != null) {
             WatchResultsPanel(
-                query = watch,
+                target = watch,
                 onBack = { vm.setWatch(null) },
                 onPlay = { vm.playVideo(it) },
                 modifier = panelModifier
@@ -184,7 +188,7 @@ fun SearchScreen(
             MediaDetailPanel(
                 item = media,
                 onBack = { vm.openMediaItem(null) },
-                onWatch = { query, _ -> vm.setWatch(query) },
+                onWatch = { target -> vm.setWatch(target) },
                 modifier = panelModifier
             )
         } else if (vm.tab == SearchTab.LOCAL) {
@@ -219,22 +223,28 @@ fun SearchScreen(
                         "البحث المباشر في ${tab.label} غير متاح. ألصق رابط الفيديو في الشاشة الرئيسية للتحميل."
                     )
                 } else {
-                    val visible = when (tab) {
-                        SearchTab.SONGS -> s.items.filter { SearchViewModel.isSong(it) }
-                        SearchTab.VIDEOS -> s.items.filterNot { SearchViewModel.isSong(it) }
-                        else -> s.items
-                    }
-                    val shown = if (visible.isEmpty()) s.items else visible
-                    if (shown.isEmpty()) {
-                        CenterMessage("لا توجد نتائج")
+                    val visible = visibleFor(tab, s.items)
+                    if (visible.isEmpty()) {
+                        CenterMessage(
+                            if (s.hasMore) "لا توجد نتائج في هذا التصنيف بعد"
+                            else "لا توجد نتائج في هذا التصنيف"
+                        )
                     } else {
                         LazyColumn(
                             state = listState,
                             contentPadding = PaddingValues(12.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
+                            items(visible, key = { it.id }) { item ->
+                                VideoCard(
+                                    item = item,
+                                    onPlay = { vm.playVideo(item) },
+                                    onDownload = { pick = item }
+                                )
+                            }
+                            // The next-page indicator sits below the last result, never above the list.
                             if (vm.loadingMore) {
-                                item {
+                                item(key = "load_more") {
                                     Box(
                                         Modifier.fillMaxWidth().padding(16.dp),
                                         contentAlignment = Alignment.Center
@@ -242,13 +252,6 @@ fun SearchScreen(
                                         CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                                     }
                                 }
-                            }
-                            items(shown, key = { it.id }) { item ->
-                                VideoCard(
-                                    item = item,
-                                    onPlay = { vm.playVideo(item) },
-                                    onDownload = { pick = item }
-                                )
                             }
                         }
                     }
@@ -266,6 +269,13 @@ fun SearchScreen(
             }
         )
     }
+}
+
+/** Items shown for a tab. Songs and videos are split by [SearchViewModel.isSong]; other tabs show all. */
+private fun visibleFor(tab: SearchTab, items: List<VideoItem>): List<VideoItem> = when (tab) {
+    SearchTab.SONGS -> items.filter { SearchViewModel.isSong(it) }
+    SearchTab.VIDEOS -> items.filterNot { SearchViewModel.isSong(it) }
+    else -> items
 }
 
 @Composable
