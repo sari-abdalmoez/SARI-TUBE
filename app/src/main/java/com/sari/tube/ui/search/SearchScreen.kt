@@ -1,21 +1,10 @@
 package com.sari.tube.ui.search
 
-import androidx.compose.runtime.snapshotFlow
-
-import androidx.compose.foundation.lazy.rememberLazyListState
-
-import androidx.activity.compose.BackHandler
-
 import androidx.media3.ui.PlayerView
 
 import androidx.media3.exoplayer.ExoPlayer
 
 import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
-import com.sari.tube.ui.InAppPlayer
-import com.sari.tube.ui.player.StreamPlayer
-import kotlinx.coroutines.CancellationException
 
 import androidx.compose.ui.viewinterop.AndroidView
 
@@ -24,7 +13,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.saveable.rememberSaveable
 
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 
 import androidx.activity.result.contract.ActivityResultContracts
 
@@ -33,10 +21,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import android.content.Intent
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -47,7 +35,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.runtime.key
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -78,12 +65,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import com.sari.tube.engine.UnifiedMediaItem
 import com.sari.tube.engine.VideoItem
-import com.sari.tube.engine.WatchTarget
-import com.sari.tube.ui.media.MediaDetailPanel
-import com.sari.tube.ui.media.MediaResultsPanel
-import com.sari.tube.ui.media.WatchResultsPanel
 import com.sari.tube.ui.DownloadArrow
 import com.sari.tube.ui.FormatSheet
 import androidx.compose.runtime.remember
@@ -101,25 +83,6 @@ fun SearchScreen(
     val tabs = SearchTab.entries
     val selectedIndex = tabs.indexOf(vm.tab)
     var pick by remember { mutableStateOf<VideoItem?>(null) }
-    val context = LocalContext.current
-
-
-    // Back closes the open player first, and only then leaves the search screen.
-    // Back goes one step at a time: player -> watch results -> details -> results list.
-    // Handlers declared later take priority, so the player is declared last.
-    BackHandler(enabled = vm.openMedia != null) { vm.openMediaItem(null) }
-    BackHandler(enabled = vm.watchTarget != null) { vm.setWatch(null) }
-    BackHandler(enabled = vm.playItem != null) { vm.playVideo(null) }
-
-    val listState = rememberLazyListState()
-    // Only the items of the selected category count; the list end drives loading the next batch.
-    val visibleCount = (vm.state as? SearchUiState.Ready)
-        ?.let { visibleFor(vm.tab, it.items).size } ?: 0
-    val readyCount = visibleCount
-    LaunchedEffect(listState, readyCount) {
-        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
-            .collect { last -> if (readyCount > 0 && last >= readyCount - 2) vm.loadMore() }
-    }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(
@@ -149,65 +112,28 @@ fun SearchScreen(
             selectedTabIndex = selectedIndex,
             edgePadding = 12.dp,
             containerColor = MaterialTheme.colorScheme.background,
-            contentColor = MaterialTheme.colorScheme.onSurface
+            contentColor = MaterialTheme.colorScheme.primary
         ) {
             tabs.forEachIndexed { i, t ->
                 Tab(
                     selected = i == selectedIndex,
-                    onClick = {
-                        vm.openMediaItem(null)
-                        vm.setWatch(null)
-                        vm.onTabSelected(t)
-                    },
+                    onClick = { vm.onTabSelected(t) },
                     text = { Text(t.label, fontWeight = FontWeight.SemiBold) }
                 )
             }
         }
 
-        val openItem = vm.playItem
-        val watch = vm.watchTarget
-        val media = vm.openMedia
-        val panelModifier = Modifier.fillMaxWidth().weight(1f)
-        if (openItem != null) {
-            key(openItem.id) {
-                StreamPlayer(
-                    pageUrl = openItem.url,
-                    title = openItem.title,
-                    onBack = { vm.playVideo(null) },
-                    modifier = panelModifier
-                )
-            }
-        } else if (watch != null) {
-            WatchResultsPanel(
-                target = watch,
-                onBack = { vm.setWatch(null) },
-                onPlay = { vm.playVideo(it) },
-                modifier = panelModifier
-            )
-        } else if (media != null) {
-            MediaDetailPanel(
-                item = media,
-                onBack = { vm.openMediaItem(null) },
-                onWatch = { target -> vm.setWatch(target) },
-                modifier = panelModifier
-            )
-        } else if (vm.tab == SearchTab.LOCAL) {
-            Box(panelModifier) { LocalVideoPanel() }
-        } else if (vm.tab == SearchTab.MOVIES) {
-            MediaResultsPanel(
-                query = vm.query,
-                onOpen = { vm.openMediaItem(it) },
-                modifier = panelModifier
-            )
+        if (vm.tab == SearchTab.LOCAL) {
+            LocalVideoPanel()
         } else when (val s = vm.state) {
-            SearchUiState.Idle -> Spacer(Modifier.fillMaxSize())
+            SearchUiState.Idle -> Spacer(Modifier.weight(1f))
 
-            SearchUiState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            SearchUiState.Loading -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
             }
 
             is SearchUiState.Failed -> Column(
-                Modifier.fillMaxSize().padding(24.dp),
+                Modifier.weight(1f).fillMaxWidth().padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
@@ -223,35 +149,21 @@ fun SearchScreen(
                         "البحث المباشر في ${tab.label} غير متاح. ألصق رابط الفيديو في الشاشة الرئيسية للتحميل."
                     )
                 } else {
-                    val visible = visibleFor(tab, s.items)
+                    val visible = when (tab) {
+                        SearchTab.SONGS -> s.items.filter { SearchViewModel.isSong(it) }
+                        SearchTab.VIDEOS -> s.items.filterNot { SearchViewModel.isSong(it) }
+                        else -> s.items
+                    }
                     if (visible.isEmpty()) {
-                        CenterMessage(
-                            if (s.hasMore) "لا توجد نتائج في هذا التصنيف بعد"
-                            else "لا توجد نتائج في هذا التصنيف"
-                        )
+                        CenterMessage("لا توجد نتائج في هذا التبويب")
                     } else {
                         LazyColumn(
-                            state = listState,
+                            Modifier.weight(1f),
                             contentPadding = PaddingValues(12.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             items(visible, key = { it.id }) { item ->
-                                VideoCard(
-                                    item = item,
-                                    onPlay = { vm.playVideo(item) },
-                                    onDownload = { pick = item }
-                                )
-                            }
-                            // The next-page indicator sits below the last result, never above the list.
-                            if (vm.loadingMore) {
-                                item(key = "load_more") {
-                                    Box(
-                                        Modifier.fillMaxWidth().padding(16.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                                    }
-                                }
+                                VideoCard(item = item, onDownload = { pick = item })
                             }
                         }
                     }
@@ -271,21 +183,13 @@ fun SearchScreen(
     }
 }
 
-/** Items shown for a tab. Songs and videos are split by [SearchViewModel.isSong]; other tabs show all. */
-private fun visibleFor(tab: SearchTab, items: List<VideoItem>): List<VideoItem> = when (tab) {
-    SearchTab.SONGS -> items.filter { SearchViewModel.isSong(it) }
-    SearchTab.VIDEOS -> items.filterNot { SearchViewModel.isSong(it) }
-    else -> items
-}
-
 @Composable
-private fun VideoCard(item: VideoItem, onPlay: () -> Unit, onDownload: () -> Unit) {
+private fun VideoCard(item: VideoItem, onDownload: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(MaterialTheme.colorScheme.surface)
-            .clickable(onClick = onPlay)
             .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -349,8 +253,8 @@ private fun VideoCard(item: VideoItem, onPlay: () -> Unit, onDownload: () -> Uni
 }
 
 @Composable
-private fun CenterMessage(text: String) {
-    Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+private fun ColumnScope.CenterMessage(text: String) {
+    Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
         Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
     }
 }
@@ -389,18 +293,50 @@ private fun LocalVideoPanel() {
         }
     }
 
-    val chosen = selectedUri
-    if (chosen != null) {
-        // Same player and controls as the downloads screen. Back returns to the picker.
-        InAppPlayer(uri = chosen, title = "فيديو من الهاتف", onClose = { selectedUri = null })
-    } else {
-        Column(
-            Modifier.fillMaxSize().padding(16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Button(onClick = { picker.launch(arrayOf("video/*")) }) {
-                Text("اختيار فيديو من الهاتف")
+    val player: ExoPlayer? = remember(selectedUri) {
+        selectedUri?.let { uri ->
+            ExoPlayer.Builder(context).build().apply {
+                setMediaItem(MediaItem.fromUri(uri))
+                prepare()
+                playWhenReady = true
+            }
+        }
+    }
+
+    DisposableEffect(player) {
+        onDispose { player?.release() }
+    }
+
+    Column(
+        Modifier.fillMaxSize().padding(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Button(onClick = { picker.launch(arrayOf("video/*")) }) {
+            Text("اختيار فيديو من الهاتف")
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        if (player != null) {
+            AndroidView(
+                factory = { viewContext ->
+                    PlayerView(viewContext).apply {
+                        useController = true
+                        this.player = player
+                    }
+                },
+                update = { it.player = player },
+                modifier = Modifier.fillMaxWidth().weight(1f)
+            )
+        } else {
+            Box(
+                Modifier.fillMaxWidth().weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    " ",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }
