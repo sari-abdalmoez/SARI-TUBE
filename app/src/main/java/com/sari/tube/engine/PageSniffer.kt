@@ -101,13 +101,23 @@ object PageSniffer {
         }
     }
 
+    /** Ad servers. Their media is never the film or episode the user asked for. */
+    private val AD_HOSTS = listOf(
+        "doubleclick", "googlesyndication", "adserver", "/ads/", "/advert", "popads", "exoclick",
+        "propellerads", "adsterra", "juicyads"
+    )
+
+    /** Trailers, teasers and samples. They are played only when no full video was found. */
+    private val PARTIAL_CLIP = Regex("trailer|teaser|preview|sample|promo", RegexOption.IGNORE_CASE)
+
     private fun priority(stream: PlaybackStream): Int {
         val url = stream.url.lowercase()
+        val partialPenalty = if (PARTIAL_CLIP.containsMatchIn(url)) -150 else 0
         val manifestNameBoost = if (
             url.contains("master") || url.contains("playlist") ||
             url.contains("index.m3u8") || url.contains("manifest")
         ) 20 else 0
-        return when (stream.mimeType) {
+        return partialPenalty + when (stream.mimeType) {
             MimeTypes.APPLICATION_M3U8 -> 400 + manifestNameBoost
             MimeTypes.APPLICATION_MPD -> 300 + manifestNameBoost
             else -> 200
@@ -128,6 +138,7 @@ object PageSniffer {
             "segment-", "chunk-", "/ad/"
         )
         if (fragmentMarkers.any { lower.contains(it) }) return null
+        if (AD_HOSTS.any { lower.contains(it) }) return null
 
         val accept = requestHeaders.entries.firstOrNull {
             it.key.equals("Accept", true)

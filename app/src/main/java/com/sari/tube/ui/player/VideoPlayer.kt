@@ -99,6 +99,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
+import android.view.LayoutInflater
+import androidx.core.view.ViewCompat
+import com.sari.tube.R
 
 private val Accent = Color(0xFFFFB300)
 private val Dim = Color(0x66000000)
@@ -284,8 +287,9 @@ private fun PlayerSurface(
     Box(Modifier.fillMaxSize()) {
         AndroidView(
             factory = { ctx ->
-                PlayerView(ctx).apply {
-                    useController = false
+                // TextureView instead of SurfaceView: the picture stays attached to the window when the
+                // system bars or a screenshot toolbar change the window size.
+                (LayoutInflater.from(ctx).inflate(R.layout.view_player_surface, null) as PlayerView).apply {
                     player = ui.player
                 }
             },
@@ -691,10 +695,21 @@ private fun FullscreenEffects(activity: Activity?, dialogWindow: Window?) {
                 systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 hide(WindowInsetsCompat.Type.systemBars())
             }
+            // A screenshot toolbar or a swipe can show the system bars, which shrinks the picture.
+            // Hide them again at once and restate the full-size layout. This cannot loop: the listener
+            // acts only while the bars are visible.
+            ViewCompat.setOnApplyWindowInsetsListener(w.decorView) { v, insets ->
+                if (insets.isVisible(WindowInsetsCompat.Type.systemBars())) {
+                    WindowInsetsControllerCompat(w, v).hide(WindowInsetsCompat.Type.systemBars())
+                }
+                w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                ViewCompat.onApplyWindowInsets(v, insets)
+            }
         }
         onDispose {
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             dialogWindow?.let { w ->
+                ViewCompat.setOnApplyWindowInsetsListener(w.decorView, null)
                 WindowCompat.setDecorFitsSystemWindows(w, true)
                 WindowInsetsControllerCompat(w, w.decorView).show(WindowInsetsCompat.Type.systemBars())
             }

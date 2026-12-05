@@ -1,12 +1,9 @@
 package com.sari.tube.ui.tv
 
-import androidx.compose.runtime.saveable.rememberSaveable
-
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +37,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,6 +74,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import androidx.compose.ui.draw.shadow
 
 /** A stream that does not start (or stalls) for this long is replaced by another address of the channel. */
 private const val STALL_MS = 15_000L
@@ -87,18 +86,18 @@ private const val LIVE_UA =
 fun LiveTvEntryButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
     Box(
         modifier
-            .size(40.dp)
+            .size(48.dp)
+            .shadow(8.dp, CircleShape)
             .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+            .background(MaterialTheme.colorScheme.primary)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Image(
             painter = painterResource(R.drawable.ic_tv),
             contentDescription = "القنوات المباشرة",
-            colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onSurfaceVariant),
-            modifier = Modifier.size(22.dp)
+            colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onPrimary),
+            modifier = Modifier.size(26.dp)
         )
     }
 }
@@ -197,9 +196,19 @@ fun LiveTvScreen(onBack: () -> Unit) {
 private fun matches(name: String, query: String): Boolean {
     val q = query.trim()
     if (q.isEmpty()) return true
-    if (SearchText.fold(name).contains(SearchText.fold(q))) return true
+    // Spaces and punctuation are ignored, so "MBC1" finds "MBC 1" and "Al Jazeera" finds "AlJazeera".
+    val compactQuery = SearchText.compactOf(q)
+    if (compactQuery.isNotEmpty() && SearchText.compactOf(name).contains(compactQuery)) return true
+    // Arabic typed for a Latin name: compare sound skeletons. Each extra letter narrows the list
+    // instead of emptying it.
+    val wanted = soundOf(q)
+    if (wanted.length >= 2 && soundOf(name).contains(wanted)) return true
     return SearchText.matchTitle(q, SearchText.TokenIndex(name)).coverage >= 0.75
 }
+
+/** Consonant skeleton of a text, the same for Arabic and Latin spellings of one name. */
+private fun soundOf(text: String): String =
+    SearchText.tokens(text).joinToString("") { SearchText.phoneticKey(it) }
 
 @Composable
 private fun ChannelRow(channel: LiveChannel, onClick: () -> Unit) {

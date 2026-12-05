@@ -85,6 +85,17 @@ object PlaybackResolver {
         if (PageScraper.isDrmSite(pageUrl)) {
             throw ResolveException("هذا الموقع محمي بتقنية DRM ولا يمكن تشغيله داخل التطبيق.")
         }
+        // DoodStream first: its resolver keeps the cookies and Referer the stream needs and checks the link.
+        // yt-dlp stays the fallback when it returns nothing.
+        if (DoodResolver.isDoodUrl(pageUrl)) {
+            val dood = withContext(Dispatchers.IO) { DoodResolver.resolve(pageUrl) }
+            if (dood != null) {
+                return single(
+                    pageUrl,
+                    PlaybackStream(url = dood.url, headers = dood.headers, mimeType = null, height = 0, label = "تلقائي")
+                )
+            }
+        }
         try {
             return extract(pageUrl)
         } catch (e: ResolveException) {

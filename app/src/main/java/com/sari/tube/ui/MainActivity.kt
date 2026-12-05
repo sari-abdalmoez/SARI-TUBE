@@ -363,14 +363,14 @@ fun HomeScreen(
         contentAlignment = Alignment.Center
     ) {
         FloatingDecor(Modifier.fillMaxSize())
-        // The TV button sits in the physical top-left corner, whatever the app's text direction is.
+        // The TV button sits in the physical top-right corner, whatever the app's text direction is.
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             LiveTvEntryButton(
                 onClick = onOpenTv,
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .statusBarsPadding()
-                    .padding(start = 16.dp, top = 12.dp)
+                    .align(Alignment.TopEnd)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(end = 20.dp, top = 20.dp)
             )
         }
         HomeHeader(

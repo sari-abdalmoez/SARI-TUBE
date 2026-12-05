@@ -42,6 +42,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import com.sari.tube.engine.BackupEngine
 import kotlinx.coroutines.withContext
+import com.sari.tube.engine.MediaKind
 
 /**
  * Background downloads with notifications. A link is downloaded through yt-dlp using the format the
@@ -285,6 +286,19 @@ class DownloadService : Service() {
         var lastError = "فشل المحرك الاحتياطي"
         for (c in candidates) {
             if (control.isCancelled) throw DownloadCancelledException()
+            val kind = MediaKind.of(c.url, c.mime)
+            if (kind == MediaKind.HLS || kind == MediaKind.DASH) {
+                try {
+                    downloadManifest(id, c, control)
+                    return
+                } catch (e: DownloadCancelledException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "manifest candidate ${c.label} failed: ${e.message}")
+                    lastError = "${c.label}: ${e.message ?: "فشل"}"
+                    continue
+                }
+            }
             var last = 0L
             try {
                 withContext(Dispatchers.IO) {
@@ -320,6 +334,39 @@ class DownloadService : Service() {
             return
         }
         throw IOException(lastError)
+    }
+
+    /**
+     * HLS and DASH manifests. yt-dlp fetches the segments and merges them into one file. Its progress and
+     * cancellation are the same as for the other yt-dlp downloads.
+     */
+    private suspend fun downloadManifest(id: Int, c: Candidate, control: DownloadControl) {
+        if (!YtDlpEngine.awaitReady()) throw YtDlpException("محرك yt-dlp لم يجهز بعد")
+        var last = 0L
+        val file = withContext(Dispatchers.IO) {
+            YtDlpDownloader.download(
+                c.url, File(cacheDir, "ytdl"), control, DEFAULT_SELECTOR, false, c.headers
+            ) { percent, eta ->
+                val now = System.currentTimeMillis()
+                if (now - last >= 1000) {
+                    last = now
+                    val pct = percent.toInt()
+                    if (pct >= 0) notifier.percent(id, c.fileName, pct, "$pct%") else notifier.progress(id, c.fileName, 0, 0, 0, indeterminate = true)
+                    ActiveDownloads.updateProgress(
+                        id,
+                        title = c.fileName,
+                        progress = if (percent >= 0) pct else null,
+                        etaSeconds = eta,
+                        message = ""
+                    )
+                }
+            }
+        }
+        val displayName = file.name.replaceFirst(
+            Regex("^${Regex.escape(YtDlpDownloader.idFor(c.url))}_"), ""
+        )
+        finishFile(id, file, displayName, YtDlpDownloader.mimeFor(file.name))
+        removeYtdlLeftovers(c.url)
     }
 
     private suspend fun downloadDirect(id: Int, input: String, control: DownloadControl) {

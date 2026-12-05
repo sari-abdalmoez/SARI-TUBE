@@ -1,6 +1,11 @@
 package com.sari.tube.engine
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -16,7 +21,34 @@ data class LiveChannel(val name: String, val logo: String, val urls: List<String
  * is kept when a refresh fails.
  */
 object LiveTvSource {
-    const val PLAYLIST_URL = "https://iptv-org.github.io/iptv/languages/ara.m3u"
+    /**
+     * Public playlists merged into one list: the Arabic language list and the country lists of the Arab
+     * world. A list that fails to load is skipped; the others still count.
+     */
+    val PLAYLIST_URLS: List<String> = listOf(
+        "https://iptv-org.github.io/iptv/languages/ara.m3u",
+        "https://iptv-org.github.io/iptv/countries/sa.m3u",
+        "https://iptv-org.github.io/iptv/countries/ae.m3u",
+        "https://iptv-org.github.io/iptv/countries/eg.m3u",
+        "https://iptv-org.github.io/iptv/countries/ma.m3u",
+        "https://iptv-org.github.io/iptv/countries/dz.m3u",
+        "https://iptv-org.github.io/iptv/countries/tn.m3u",
+        "https://iptv-org.github.io/iptv/countries/iq.m3u",
+        "https://iptv-org.github.io/iptv/countries/jo.m3u",
+        "https://iptv-org.github.io/iptv/countries/lb.m3u",
+        "https://iptv-org.github.io/iptv/countries/sy.m3u",
+        "https://iptv-org.github.io/iptv/countries/ps.m3u",
+        "https://iptv-org.github.io/iptv/countries/ye.m3u",
+        "https://iptv-org.github.io/iptv/countries/kw.m3u",
+        "https://iptv-org.github.io/iptv/countries/qa.m3u",
+        "https://iptv-org.github.io/iptv/countries/bh.m3u",
+        "https://iptv-org.github.io/iptv/countries/om.m3u",
+        "https://iptv-org.github.io/iptv/countries/ly.m3u",
+        "https://iptv-org.github.io/iptv/countries/sd.m3u"
+    )
+
+    /** Playlists are downloaded three at a time, so a low-end phone is not flooded with connections. */
+    private val FETCH_PERMITS = Semaphore(3)
     private const val CACHE_MS = 30 * 60 * 1000L
     private const val TIMEOUT_MS = 15_000
     private const val MAX_CHARS = 8_000_000
@@ -28,14 +60,44 @@ object LiveTvSource {
     suspend fun channels(forceRefresh: Boolean = false): List<LiveChannel> = withContext(Dispatchers.IO) {
         val known = cache
         if (!forceRefresh && known != null && System.currentTimeMillis() - cachedAt < CACHE_MS) return@withContext known
-        try {
-            val fresh = parse(download(PLAYLIST_URL))
-            if (fresh.isEmpty()) throw IOException("القائمة فارغة")
-            cache = fresh
-            cachedAt = System.currentTimeMillis()
-            fresh
-        } catch (e: IOException) {
-            known ?: throw e
+        val lists = coroutineScope {
+            PLAYLIST_URLS.map { url ->
+                async {
+                    FETCH_PERMITS.withPermit {
+                        try {
+                            parse(download(url))
+                        } catch (e: IOException) {
+                            emptyList()
+                        }
+                    }
+                }
+            }.awaitAll()
+        }.filter { it.isNotEmpty() }
+
+        if (lists.isEmpty()) {
+            known?.let { return@withContext it }
+            throw IOException("تعذّر تحميل قوائم القنوات")
+        }
+        val merged = merge(lists)
+        cache = merged
+        cachedAt = System.currentTimeMillis()
+        merged
+    }
+
+    /** Joins several parsed playlists. A channel with the same key in two lists keeps every address once. */
+    fun merge(lists: List<List<LiveChannel>>): List<LiveChannel> {
+        val names = LinkedHashMap<String, String>()
+        val logos = HashMap<String, String>()
+        val urls = LinkedHashMap<String, LinkedHashSet<String>>()
+        for (list in lists) {
+            for (ch in list) {
+                names.putIfAbsent(ch.key, ch.name)
+                if (ch.logo.isNotBlank()) logos.putIfAbsent(ch.key, ch.logo)
+                urls.getOrPut(ch.key) { LinkedHashSet() }.addAll(ch.urls)
+            }
+        }
+        return names.map { (key, name) ->
+            LiveChannel(name, logos[key].orEmpty(), urls[key]?.toList().orEmpty())
         }
     }
 

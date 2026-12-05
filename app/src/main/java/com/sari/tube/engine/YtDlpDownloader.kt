@@ -58,12 +58,13 @@ object YtDlpDownloader {
         control: DownloadControl,
         selector: String,
         audioOnly: Boolean,
+        headers: Map<String, String> = emptyMap(),
         onProgress: (percent: Float, etaSec: Long) -> Unit
     ): File {
         outDir.mkdirs()
         val id = idFor(url)
         return try {
-            runOnce(url, outDir, id, control, selector, audioOnly, onProgress, asciiNames = false, embedCover = audioOnly)
+            runOnce(url, outDir, id, control, selector, audioOnly, headers, onProgress, asciiNames = false, embedCover = audioOnly)
         } catch (e: YtDlpException) {
             if (control.isCancelled || e is YtBlockedException || e is YtUnsupportedException) throw e
             val msg = e.message.orEmpty()
@@ -72,16 +73,16 @@ object YtDlpDownloader {
                 msg.contains("Network is unreachable", true) -> {
                     Log.w(TAG, "network unreachable, retrying once: $msg")
                     Thread.sleep(3000)
-                    runOnce(url, outDir, id, control, selector, audioOnly, onProgress, asciiNames = false, embedCover = audioOnly)
+                    runOnce(url, outDir, id, control, selector, audioOnly, headers, onProgress, asciiNames = false, embedCover = audioOnly)
                 }
                 // Embedding the cover needs FFmpeg post-processing. If it fails, keep the audio and skip the cover.
                 audioOnly && !msg.contains("rename", true) -> {
                     Log.w(TAG, "embedding cover failed, retrying without it: $msg")
-                    runOnce(url, outDir, id, control, selector, audioOnly, onProgress, asciiNames = false, embedCover = false)
+                    runOnce(url, outDir, id, control, selector, audioOnly, headers, onProgress, asciiNames = false, embedCover = false)
                 }
                 msg.contains("rename", true) -> {
                     Log.w(TAG, "rename failed, retrying with ASCII names: $msg")
-                    runOnce(url, outDir, id, control, selector, audioOnly, onProgress, asciiNames = true, embedCover = false)
+                    runOnce(url, outDir, id, control, selector, audioOnly, headers, onProgress, asciiNames = true, embedCover = false)
                 }
                 else -> throw e
             }
@@ -95,6 +96,7 @@ object YtDlpDownloader {
         control: DownloadControl,
         selector: String,
         audioOnly: Boolean,
+        headers: Map<String, String>,
         onProgress: (percent: Float, etaSec: Long) -> Unit,
         asciiNames: Boolean,
         embedCover: Boolean
@@ -105,6 +107,8 @@ object YtDlpDownloader {
 
         val request = YoutubeDLRequest(url).apply {
             addOption("-f", selector)
+            // Referer and Cookie of the page the manifest came from. Needed by many segment hosts.
+            headers.forEach { (name, value) -> addOption("--add-header", "$name:$value") }
             if (!audioOnly) addOption("--merge-output-format", "mp4")
             addOption("-o", template)
             if (asciiNames) addOption("--restrict-filenames")

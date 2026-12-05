@@ -8,11 +8,9 @@ import java.net.URL
  * Backup download engine: a Kotlin port of the backup script.
  *
  * - DoodStream addresses use [DoodResolver], which already implements the script's DoodStream logic.
- * - Other pages are scanned for a direct video address (mp4, webm). When the page has none, its iframes
- *   are checked too, up to [MAX_DEPTH] levels and [MAX_FRAMES] frames per page.
- *
- * HLS (.m3u8) addresses are deliberately not returned: saving a playlist would give a text file, not a
- * video. The main engine (yt-dlp) handles those streams.
+ * - Other pages are scanned for video addresses: progressive files (mp4, webm) and streaming manifests
+ *   (m3u8, mpd). When the page has none, its iframes are checked too, up to [MAX_DEPTH] levels and
+ *   [MAX_FRAMES] frames per page. The caller uses [MediaKind] to choose the download method.
  */
 object BackupEngine {
     private const val UA =
@@ -21,10 +19,14 @@ object BackupEngine {
     private const val MAX_FRAMES = 4
     private const val MAX_PAGE_CHARS = 1_500_000
 
-    private val QUOTED_MEDIA = Regex("""["']([^"']+\.(?:mp4|webm)(?:\?[^"']*)?)["']""", RegexOption.IGNORE_CASE)
-    private val BARE_MEDIA = Regex("""https?://[^\s"'<>]+\.(?:mp4|webm)(?:\?[^\s"'<>]*)?""", RegexOption.IGNORE_CASE)
+    private val QUOTED_MEDIA = Regex(
+        """["']([^"']+\.(?:mp4|webm|m3u8|mpd)(?:\?[^"']*)?)["']""", RegexOption.IGNORE_CASE
+    )
+    private val BARE_MEDIA = Regex(
+        """https?://[^\s"'<>]+\.(?:mp4|webm|m3u8|mpd)(?:\?[^\s"'<>]*)?""", RegexOption.IGNORE_CASE
+    )
     private val IFRAME_SRC = Regex("""<iframe[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-    private val MEDIA_END = Regex("""\.(?:mp4|webm)(?:\?|$)""", RegexOption.IGNORE_CASE)
+    private val MEDIA_END = Regex("""\.(?:mp4|webm|m3u8|mpd)(?:\?|$)""", RegexOption.IGNORE_CASE)
     private val QUALITY_HINTS = listOf("2k", "1080", "720", "master", "playlist")
 
     /**
@@ -80,7 +82,11 @@ object BackupEngine {
     private fun addMedia(url: String, referer: String, found: MutableMap<String, Candidate>) {
         val name = MediaResolver.sanitize(url.substringBefore('?').substringAfterLast('/'))
             .ifBlank { "video.mp4" }
-        val mime = if (name.endsWith(".webm", ignoreCase = true)) "video/webm" else "video/mp4"
+        val mime = when (MediaKind.of(url)) {
+            MediaKind.HLS -> "application/vnd.apple.mpegurl"
+            MediaKind.DASH -> "application/dash+xml"
+            else -> if (name.endsWith(".webm", ignoreCase = true)) "video/webm" else "video/mp4"
+        }
         found.putIfAbsent(url, Candidate(url, mapOf("Referer" to referer, "User-Agent" to UA), "احتياطي", name, mime))
     }
 
