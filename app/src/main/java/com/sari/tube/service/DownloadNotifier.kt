@@ -1,5 +1,8 @@
 package com.sari.tube.service
 
+import android.graphics.BitmapFactory
+import com.sari.tube.R
+
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -84,7 +87,7 @@ class DownloadNotifier(private val context: Context) {
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     )
 
-    fun done(id: Int, name: String, folder: String, uri: Uri, mime: String) {
+    fun done(id: Int, name: String, folder: String, uri: Uri, mime: String, thumbPath: String? = null) {
         val open = Intent(Intent.ACTION_VIEW)
             .setDataAndType(uri, mime)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -93,6 +96,10 @@ class DownloadNotifier(private val context: Context) {
         nm.notify(
             id,
             base(CH_DONE)
+                .setLargeIcon(
+                    thumbPath?.let { BitmapFactory.decodeFile(it) }
+                        ?: BitmapFactory.decodeResource(context.resources, R.mipmap.ic_launcher)
+                )
                 .setContentTitle("تم التحميل ✓")
                 .setContentText(name)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))
@@ -117,7 +124,8 @@ class DownloadNotifier(private val context: Context) {
     fun cancelled(id: Int) = nm.cancel(id)
 
     private fun base(channel: String) = NotificationCompat.Builder(context, channel)
-        .setSmallIcon(android.R.drawable.stat_sys_download)
+        // White monochrome artwork: Android tints the status-bar icon, so the full-color launcher is not used here.
+        .setSmallIcon(R.drawable.ic_notification)
         .setColor(0xFFFFC53D.toInt())
         .setOnlyAlertOnce(true)
 }

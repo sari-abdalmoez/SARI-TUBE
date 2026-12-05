@@ -58,7 +58,9 @@ object YtDlpEngine {
                 false
             }
             ready.complete(ok)
-            // لا نحدّث yt-dlp عند كل تشغيل؛ التحديث يتم عند اكتشاف مشكلة في الاستخراج.
+            // Periodic check, at most once per interval. It runs here, after init, and never on the UI thread.
+            // Failures are logged and retried at the next launch; no retry loop is started.
+            if (ok) YtDlpUpdater.updateIfDue(app)
         }, "ytdlp-init").start()
     }
 
@@ -66,12 +68,12 @@ object YtDlpEngine {
     suspend fun awaitReady(): Boolean = withTimeoutOrNull(90_000L) { ready.await() } ?: false
 }
 
-/** Updates the extractor once every 24 hours, or on demand after a search fails because of a site change. */
+/** Updates the extractor at most once per interval (see INTERVAL_MS), or on demand after an extractor failure. */
 object YtDlpUpdater {
     private const val TAG = "SariTube"
     private const val PREFS = "ytdlp_update"
     private const val KEY_LAST = "last_check"
-    private const val INTERVAL_MS = 24L * 60 * 60 * 1000
+    private const val INTERVAL_MS = 6L * 60 * 60 * 1000
 
     fun updateIfDue(app: Context) {
         val last = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_LAST, 0L)
