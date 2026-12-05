@@ -3,122 +3,299 @@ package com.sari.tube.engine
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLDecoder
+import java.util.Locale
 
 /**
- * Backup download engine: a Kotlin port of the backup script.
- *
- * - DoodStream addresses use [DoodResolver], which already implements the script's DoodStream logic.
- * - Other pages are scanned for video addresses: progressive files (mp4, webm) and streaming manifests
- *   (m3u8, mpd). When the page has none, its iframes are checked too, up to [MAX_DEPTH] levels and
- *   [MAX_FRAMES] frames per page. The caller uses [MediaKind] to choose the download method.
+ * Automatic page-to-media fallback.
+ * Called after yt-dlp fails. It scans the original URL, HTML, scripts,
+ * video/source tags and nested iframes with bounded network usage.
  */
 object BackupEngine {
     private const val UA =
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36"
-    private const val MAX_DEPTH = 2
-    private const val MAX_FRAMES = 4
+
+    private const val MAX_DEPTH = 3
+    private const val MAX_FRAMES_PER_PAGE = 8
+    private const val MAX_PAGES = 20
     private const val MAX_PAGE_CHARS = 1_500_000
 
-    private val QUOTED_MEDIA = Regex(
-        """["']([^"']+\.(?:mp4|webm|m3u8|mpd)(?:\?[^"']*)?)["']""", RegexOption.IGNORE_CASE
+    private val mediaPattern = Regex(
+        """(?i)(https?:)?//[^\s"'<>\\]+?\.(?:mp4|m4v|webm|mkv|m3u8|mpd)(?:[?#][^\s"'<>\\]*)?|(?:/|\.{1,2}/)[^\s"'<>\\]+?\.(?:mp4|m4v|webm|mkv|m3u8|mpd)(?:[?#][^\s"'<>\\]*)?"""
     )
-    private val BARE_MEDIA = Regex(
-        """https?://[^\s"'<>]+\.(?:mp4|webm|m3u8|mpd)(?:\?[^\s"'<>]*)?""", RegexOption.IGNORE_CASE
-    )
-    private val IFRAME_SRC = Regex("""<iframe[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-    private val MEDIA_END = Regex("""\.(?:mp4|webm|m3u8|mpd)(?:\?|$)""", RegexOption.IGNORE_CASE)
-    private val QUALITY_HINTS = listOf("2k", "1080", "720", "master", "playlist")
 
-    /**
-     * Download candidates for [input] (a page address, an embed address, or a DoodStream id).
-     * Best quality first. Empty when nothing was found. Blocking: call it from a background thread.
-     */
+    private val iframePattern = Regex(
+        """(?is)<iframe\b[^>]*?\bsrc\s*=\s*["']([^"']+)["']"""
+    )
+
+    private val sourcePattern = Regex(
+        """(?is)<(?:video|source)\b[^>]*?\bsrc\s*=\s*["']([^"']+)["']"""
+    )
+
+    private val attributePattern = Regex(
+        """(?is)\b(?:data-src|data-video|data-file|data-href|file|contentUrl)\s*=\s*["']([^"']+)["']"""
+    )
+
+    private val qualityHints = listOf(
+        "2160", "1440", "1080", "720", "480", "master", "playlist"
+    )
+
+    private data class Page(
+        val html: String,
+        val finalUrl: String,
+        val headers: Map<String, String>
+    )
+
     fun candidates(input: String): List<Candidate> {
         val start = UrlParser.firstHttpUrl(input)
             ?: DoodResolver.extractId(input)?.let { "https://dood.to/e/$it" }
             ?: return emptyList()
+
         val found = LinkedHashMap<String, Candidate>()
-        collect(start, depth = 0, found = found)
-        return found.values.sortedByDescending { c -> QUALITY_HINTS.any { c.url.lowercase().contains(it) } }
+        val visited = HashSet<String>()
+        var pagesVisited = 0
+
+        collect(
+            start,
+            depth = 0,
+            found = found,
+            visited = visited,
+            pageCounter = { pagesVisited++ ; pagesVisited }
+        )
+
+        return found.values.sortedByDescending { candidate ->
+            qualityHints.any { candidate.url.contains(it, ignoreCase = true) }
+        }
     }
 
-    private fun collect(pageUrl: String, depth: Int, found: MutableMap<String, Candidate>) {
+    private fun collect(
+        pageUrl: String,
+        depth: Int,
+        found: MutableMap<String, Candidate>,
+        visited: MutableSet<String>,
+        pageCounter: () -> Int
+    ) {
+        if (depth > MAX_DEPTH || found.size >= 40) return
+        if (!visited.add(pageUrl)) return
+        if (pageCounter() > MAX_PAGES) return
+
         if (DoodResolver.isDoodUrl(pageUrl)) {
-            DoodResolver.resolve(pageUrl)?.let { r ->
-                val id = DoodResolver.extractId(pageUrl) ?: "video"
-                found.putIfAbsent(r.url, Candidate(r.url, r.headers, "DoodStream", "doodstream_$id.mp4", "video/mp4"))
-            }
+            runCatching { DoodResolver.resolve(pageUrl) }
+                .getOrNull()
+                ?.let { result ->
+                    val id = DoodResolver.extractId(pageUrl) ?: "video"
+                    found.putIfAbsent(
+                        result.url,
+                        Candidate(
+                            result.url,
+                            result.headers,
+                            "DoodStream",
+                            "doodstream_$id.mp4",
+                            "video/mp4"
+                        )
+                    )
+                }
             return
         }
-        if (MEDIA_END.containsMatchIn(pageUrl)) {
-            addMedia(pageUrl, referer = pageUrl, found = found)
+
+        if (isMediaUrl(pageUrl)) {
+            addMedia(pageUrl, pageUrl, emptyMap(), found)
             return
         }
-        if (depth > MAX_DEPTH) return
 
-        val html = fetchText(pageUrl) ?: return
-        for (media in findMedia(html, pageUrl)) addMedia(media, referer = pageUrl, found = found)
-        if (found.isNotEmpty()) return
+        val page = fetchPage(pageUrl) ?: return
+        val html = decodePage(page.html)
+        val baseUrl = page.finalUrl
 
-        val frames = IFRAME_SRC.findAll(html).map { it.groupValues[1] }.take(MAX_FRAMES).toList()
-        for (src in frames) {
-            val frame = resolve(pageUrl, src) ?: continue
-            collect(frame, depth + 1, found)
-            if (found.isNotEmpty()) return
-        }
-    }
+        // Extract direct media URLs from HTML, embedded scripts and player data.
+        val mediaLinks = LinkedHashSet<String>()
 
-    private fun findMedia(html: String, base: String): List<String> {
-        val out = LinkedHashSet<String>()
-        for (regex in listOf(BARE_MEDIA, QUOTED_MEDIA)) {
-            for (m in regex.findAll(html)) {
-                val raw = if (regex === BARE_MEDIA) m.value else m.groupValues[1]
-                resolve(base, raw)?.let { out += it }
+        for (match in mediaPattern.findAll(html)) {
+            normalizeLink(match.value)?.let { raw ->
+                resolve(baseUrl, raw)?.let { mediaLinks.add(it) }
             }
         }
-        return out.toList()
-    }
 
-    private fun addMedia(url: String, referer: String, found: MutableMap<String, Candidate>) {
-        val name = MediaResolver.sanitize(url.substringBefore('?').substringAfterLast('/'))
-            .ifBlank { "video.mp4" }
-        val mime = when (MediaKind.of(url)) {
-            MediaKind.HLS -> "application/vnd.apple.mpegurl"
-            MediaKind.DASH -> "application/dash+xml"
-            else -> if (name.endsWith(".webm", ignoreCase = true)) "video/webm" else "video/mp4"
+        for (regex in listOf(sourcePattern, attributePattern)) {
+            for (match in regex.findAll(html)) {
+                val raw = normalizeLink(match.groupValues[1]) ?: continue
+                resolve(baseUrl, raw)?.let { mediaLinks.add(it) }
+            }
         }
-        found.putIfAbsent(url, Candidate(url, mapOf("Referer" to referer, "User-Agent" to UA), "احتياطي", name, mime))
+
+        for (media in mediaLinks) {
+            addMedia(media, baseUrl, page.headers, found)
+        }
+
+        // Do not stop after the first candidate. It may be a dead URL.
+        // Continue through all bounded iframe candidates.
+        val frames = LinkedHashSet<String>()
+
+        for (match in iframePattern.findAll(html)) {
+            normalizeLink(match.groupValues[1])?.let { raw ->
+                resolve(baseUrl, raw)?.let { frames.add(it) }
+            }
+            if (frames.size >= MAX_FRAMES_PER_PAGE) break
+        }
+
+        for (frame in frames) {
+            if (found.size >= 40) break
+            collect(
+                frame,
+                depth + 1,
+                found,
+                visited,
+                pageCounter
+            )
+        }
     }
 
-    private fun resolve(base: String, raw: String): String? = try {
-        URL(URL(base), raw.trim()).toString().takeIf { it.startsWith("http") }
-    } catch (e: Exception) {
-        null
-    }
+    private fun fetchPage(url: String): Page? {
+        var connection: HttpURLConnection? = null
 
-    private fun fetchText(url: String): String? {
-        val conn = URL(url).openConnection() as HttpURLConnection
         return try {
-            conn.connectTimeout = 10_000
-            conn.readTimeout = 15_000
-            conn.instanceFollowRedirects = true
-            conn.setRequestProperty("User-Agent", UA)
-            conn.setRequestProperty("Referer", url)
-            if (conn.responseCode !in 200..299) return null
-            val sb = StringBuilder()
-            conn.inputStream.bufferedReader(Charsets.UTF_8).use { r ->
-                val buf = CharArray(8192)
-                while (sb.length < MAX_PAGE_CHARS) {
-                    val n = r.read(buf)
-                    if (n < 0) break
-                    sb.append(buf, 0, n)
+            connection = URL(url).openConnection() as HttpURLConnection
+            connection.connectTimeout = 12_000
+            connection.readTimeout = 18_000
+            connection.instanceFollowRedirects = true
+            connection.requestMethod = "GET"
+            connection.setRequestProperty("User-Agent", UA)
+            connection.setRequestProperty("Referer", url)
+            connection.setRequestProperty(
+                "Accept",
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+            )
+
+            val status = connection.responseCode
+            if (status !in 200..299) return null
+
+            val contentType = connection.contentType.orEmpty()
+            if (contentType.contains("video/", ignoreCase = true) ||
+                contentType.contains("application/octet-stream", ignoreCase = true)
+            ) return null
+
+            val headers = LinkedHashMap<String, String>()
+            headers["User-Agent"] = UA
+            headers["Referer"] = url
+
+            val cookies = connection.headerFields
+                .filterKeys { it.equals("Set-Cookie", ignoreCase = true) }
+                .values.flatten()
+                .mapNotNull { it.substringBefore(';').takeIf(String::isNotBlank) }
+
+            if (cookies.isNotEmpty()) {
+                headers["Cookie"] = cookies.joinToString("; ")
+            }
+
+            val output = StringBuilder()
+            connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                val buffer = CharArray(8192)
+                while (output.length < MAX_PAGE_CHARS) {
+                    val count = reader.read(buffer)
+                    if (count <= 0) break
+                    output.append(buffer, 0, count)
                 }
             }
-            sb.toString()
-        } catch (e: IOException) {
+
+            Page(output.toString(), connection.url.toString(), headers)
+        } catch (_: Exception) {
             null
         } finally {
-            conn.disconnect()
+            connection?.disconnect()
         }
+    }
+
+    private fun decodePage(input: String): String {
+        return input
+            .replace("\\/", "/")
+            .replace("\\u0026", "&", ignoreCase = true)
+            .replace("\\x2f", "/", ignoreCase = true)
+            .replace("&amp;", "&", ignoreCase = true)
+            .replace("&#x2f;", "/", ignoreCase = true)
+            .replace("&#47;", "/", ignoreCase = true)
+            .replace("&quot;", "\"", ignoreCase = true)
+            .replace("&#39;", "'", ignoreCase = true)
+    }
+
+    private fun normalizeLink(value: String): String? {
+        var result = value.trim()
+            .trim('"', '\'', ' ', '\n', '\r', '\t')
+            .replace("\\/", "/")
+            .replace("&amp;", "&", ignoreCase = true)
+
+        if (result.isBlank() || result.startsWith("javascript:", true) ||
+            result.startsWith("data:", true) || result.startsWith("blob:", true) ||
+            result.startsWith("#")
+        ) return null
+
+        result = runCatching {
+            URLDecoder.decode(result.replace("+", "%2B"), "UTF-8")
+        }.getOrDefault(result)
+
+        return result.takeIf {
+            it.startsWith("http://", true) ||
+                it.startsWith("https://", true) ||
+                it.startsWith("/") ||
+                it.startsWith("./") ||
+                it.startsWith("../") ||
+                isMediaUrl(it)
+        }
+    }
+
+    private fun resolve(base: String, raw: String): String? {
+        return try {
+            val resolved = URL(URL(base), raw).toString()
+            resolved.takeIf {
+                it.startsWith("http://", true) || it.startsWith("https://", true)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun isMediaUrl(url: String): Boolean {
+        val path = runCatching { URL(url).path }.getOrDefault(url.substringBefore('?'))
+        val ext = path.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return ext in setOf("mp4", "m4v", "webm", "mkv", "m3u8", "mpd")
+    }
+
+    private fun addMedia(
+        url: String,
+        referer: String,
+        inheritedHeaders: Map<String, String>,
+        found: MutableMap<String, Candidate>
+    ) {
+        if (!isMediaUrl(url)) return
+
+        val path = runCatching { URL(url).path }.getOrDefault(url.substringBefore('?'))
+        val name = MediaResolver.sanitize(path.substringAfterLast('/'))
+            .ifBlank { "video.mp4" }
+
+        val kind = MediaKind.of(url)
+        val mime = when (kind) {
+            MediaKind.HLS -> "application/vnd.apple.mpegurl"
+            MediaKind.DASH -> "application/dash+xml"
+            else -> when (name.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
+                "webm" -> "video/webm"
+                "mkv" -> "video/x-matroska"
+                else -> "video/mp4"
+            }
+        }
+
+        val headers = LinkedHashMap<String, String>()
+        headers.putAll(inheritedHeaders)
+        headers["User-Agent"] = UA
+        headers["Referer"] = referer
+
+        found.putIfAbsent(
+            url,
+            Candidate(
+                url = url,
+                headers = headers,
+                label = "احتياطي",
+                fileName = name,
+                mime = mime
+            )
+        )
     }
 }
