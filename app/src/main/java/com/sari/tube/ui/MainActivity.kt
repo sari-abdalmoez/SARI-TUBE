@@ -95,6 +95,12 @@ import com.sari.tube.engine.UrlParser
 import com.sari.tube.service.DownloadService
 import com.sari.tube.ui.search.SearchScreen
 import com.sari.tube.ui.search.SearchViewModel
+import com.sari.tube.ui.tv.LiveTvEntryButton
+import com.sari.tube.ui.tv.LiveTvScreen
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.runtime.CompositionLocalProvider
 
 private const val TAB_TOOLS = 0
 private const val TAB_PLAY = 1
@@ -123,10 +129,12 @@ class MainActivity : ComponentActivity() {
                 var pendingQuery by rememberSaveable { mutableStateOf("") }
                 var sheetUrl by rememberSaveable { mutableStateOf<String?>(null) }
                 var toolsPage by rememberSaveable { mutableStateOf(TOOLS_GRID) }
+                var showLiveTv by rememberSaveable { mutableStateOf(false) }
 
                 // Back goes one step: search -> home, tools subpage -> tools grid, other tabs -> home.
-                BackHandler(enabled = searching || tab != TAB_DOWNLOAD || toolsPage != TOOLS_GRID) {
+                BackHandler(enabled = showLiveTv || searching || tab != TAB_DOWNLOAD || toolsPage != TOOLS_GRID) {
                     when {
+                        showLiveTv -> { showLiveTv = false }
                         searching -> { searching = false }
                         tab == TAB_TOOLS && toolsPage != TOOLS_GRID -> { toolsPage = TOOLS_GRID }
                         else -> { tab = TAB_DOWNLOAD }
@@ -136,6 +144,7 @@ class MainActivity : ComponentActivity() {
                 Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         when {
+                            showLiveTv -> LiveTvScreen(onBack = { showLiveTv = false })
                             searching -> {
                                 val vm = viewModel<SearchViewModel>()
                                 LaunchedEffect(pendingQuery) {
@@ -167,7 +176,8 @@ class MainActivity : ComponentActivity() {
                                     pendingQuery = q
                                     searching = true
                                 },
-                                onDownload = { url -> sheetUrl = url }
+                                onDownload = { url -> sheetUrl = url },
+                                onOpenTv = { showLiveTv = true }
                             )
                         }
 
@@ -183,7 +193,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    if (!searching) {
+                    if (!searching && !showLiveTv) {
                         BottomNav(selected = tab, onSelect = { tab = it })
                     }
                 }
@@ -301,7 +311,8 @@ private fun NavItem(label: String, icon: ImageVector, active: Boolean, onClick: 
 @Composable
 fun HomeScreen(
     onSearch: (String) -> Unit,
-    onDownload: (String) -> Unit
+    onDownload: (String) -> Unit,
+    onOpenTv: () -> Unit = {}
 ) {
     val ctx = LocalContext.current
     var text by rememberSaveable { mutableStateOf(AppPrefs.lastSearch(ctx)) }
@@ -352,6 +363,16 @@ fun HomeScreen(
         contentAlignment = Alignment.Center
     ) {
         FloatingDecor(Modifier.fillMaxSize())
+        // The TV button sits in the physical top-left corner, whatever the app's text direction is.
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            LiveTvEntryButton(
+                onClick = onOpenTv,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(start = 16.dp, top = 12.dp)
+            )
+        }
         HomeHeader(
             value = text,
             onValueChange = { text = it },

@@ -40,6 +40,8 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import com.sari.tube.engine.BackupEngine
+import kotlinx.coroutines.withContext
 
 /**
  * Background downloads with notifications. A link is downloaded through yt-dlp using the format the
@@ -188,13 +190,25 @@ class DownloadService : Service() {
             Log.w(TAG, "yt-dlp failed without an extractor break; engine not updated: ${ytFailure.message}")
         }
 
-        // The fallback engine is allowed only for a verified direct media URL.
+        // Automatic switch: the backup engine runs straight after yt-dlp fails. No message is shown for it.
+        var backupError = "لم يُجرَّب"
+        try {
+            downloadBackup(id, input, control)
+            return
+        } catch (e: DownloadCancelledException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "backup engine failed: ${e.message}")
+            backupError = e.message ?: "فشل"
+        }
+
+        // The direct engine is the last resort: it accepts only a verified direct media URL.
         try {
             downloadDirect(id, input, control)
         } catch (fallback: DownloadCancelledException) {
             throw fallback
         } catch (fallback: Exception) {
-            throw IOException("${failure.message}\nالمحرك الاحتياطي: ${fallback.message}")
+            throw IOException("${failure.message}\nالمحرك الاحتياطي: $backupError\nالتنزيل المباشر: ${fallback.message}")
         }
     }
 
@@ -257,6 +271,55 @@ class DownloadService : Service() {
             saveSubtitles(url, displayName)
             removeYtdlLeftovers(url)
         }
+    }
+
+    /**
+     * Backup engine. Its candidates are tried in order with the same verified download as the direct engine.
+     * Progress and cancellation work as in the other engines.
+     */
+    private suspend fun downloadBackup(id: Int, input: String, control: DownloadControl) {
+        val candidates = withContext(Dispatchers.IO) { BackupEngine.candidates(input) }
+        if (candidates.isEmpty()) throw IOException("لم يجد المحرك الاحتياطي فيديو قابلاً للتنزيل")
+        val dir = File(cacheDir, "dl").apply { mkdirs() }
+        val temp = File(dir, "bk_${input.trim().hashCode().toUInt()}.bin")
+        var lastError = "فشل المحرك الاحتياطي"
+        for (c in candidates) {
+            if (control.isCancelled) throw DownloadCancelledException()
+            var last = 0L
+            try {
+                withContext(Dispatchers.IO) {
+                    SmartDownloader(extraHeaders = c.headers).download(c.url, temp, control) { ev ->
+                        if (ev is DownloadEvent.Progress) {
+                            val now = System.currentTimeMillis()
+                            if (now - last >= 1000) {
+                                last = now
+                                val pct = if (ev.total > 0L) ((ev.downloaded * 100L) / ev.total).toInt().coerceIn(0, 100) else -1
+                                notifier.progress(id, c.fileName, ev.downloaded, ev.total, ev.bytesPerSec)
+                                ActiveDownloads.updateProgress(
+                                    id,
+                                    title = c.fileName,
+                                    progress = pct,
+                                    downloadedBytes = ev.downloaded,
+                                    totalBytes = ev.total,
+                                    speedBytesPerSec = ev.bytesPerSec,
+                                    message = "جارٍ تنزيل الملف"
+                                )
+                            }
+                        }
+                    }
+                }
+            } catch (e: DownloadCancelledException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "backup candidate ${c.label} failed: ${e.message}")
+                lastError = "${c.label}: ${e.message ?: "فشل"}"
+                continue
+            }
+            finishFile(id, temp, c.fileName, c.mime)
+            File(temp.parentFile, temp.name + ".parts").deleteRecursively()
+            return
+        }
+        throw IOException(lastError)
     }
 
     private suspend fun downloadDirect(id: Int, input: String, control: DownloadControl) {
