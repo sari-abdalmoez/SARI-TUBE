@@ -97,8 +97,6 @@ import com.sari.tube.ui.search.SearchScreen
 import com.sari.tube.ui.search.SearchViewModel
 import com.sari.tube.ui.tv.LiveTvEntryButton
 import com.sari.tube.ui.tv.LiveTvScreen
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.runtime.CompositionLocalProvider
 
@@ -369,7 +367,7 @@ fun HomeScreen(
                 onClick = onOpenTv,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .statusBarsPadding()
                     .padding(end = 20.dp, top = 20.dp)
             )
         }
