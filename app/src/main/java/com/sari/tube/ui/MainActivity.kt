@@ -369,7 +369,7 @@ fun HomeScreen(
                 onClick = onOpenTv,
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .statusBarsPadding()
                     .padding(start = 16.dp, top = 12.dp)
             )
         }
