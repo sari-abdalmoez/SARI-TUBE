@@ -39,7 +39,8 @@ data class DownloadConfig(
     val connectTimeoutMs: Int = 15_000,
     val readTimeoutMs: Int = 30_000,
     val bufferBytes: Int = 64 * 1024,
-    val progressIntervalMs: Long = 250
+    val progressIntervalMs: Long = 250,
+    val probeBeforeDownload: Boolean = true
 )
 
 private data class Probe(val totalLength: Long, val acceptsRanges: Boolean, val etag: String?)
@@ -63,7 +64,7 @@ class SmartDownloader(
         onEvent: (DownloadEvent) -> Unit = {}
     ): File {
         output.parentFile?.mkdirs()
-        val probe = probe(url)
+        val probe = if (config.probeBeforeDownload) probe(url) else Probe(-1L, false, null)
         val partsDir = File(output.parentFile, output.name + ".parts").apply { mkdirs() }
         val fingerprint = "$url|${probe.totalLength}|${probe.etag.orEmpty()}"
         val meta = File(partsDir, "meta.txt")
@@ -72,7 +73,7 @@ class SmartDownloader(
 
         val ticker = ProgressTicker(probe.totalLength, config.progressIntervalMs, onEvent)
         val tmp = try {
-            if (probe.acceptsRanges && probe.totalLength >= 2 * config.minSegmentBytes) {
+            if (config.probeBeforeDownload && config.maxConnections > 1 && probe.acceptsRanges && probe.totalLength >= 2 * config.minSegmentBytes) {
                 segmented(url, probe, partsDir, control, ticker)
             } else {
                 singleStream(url, partsDir, control, ticker)
@@ -312,7 +313,6 @@ class SmartDownloader(
             .orEmpty()
 
         if (
-            ct.startsWith("text/") ||
             ct.contains("html") ||
             ct.contains("json") ||
             ct.contains("xml") ||

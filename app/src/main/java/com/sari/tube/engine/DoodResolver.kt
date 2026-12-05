@@ -39,8 +39,8 @@ object DoodResolver {
 
     fun resolve(input: String): ResolvedStream? {
         val id = extractId(input) ?: return null
-        val cookies = LinkedHashMap<String, String>()
         for (domain in DOMAINS) {
+            val cookies = LinkedHashMap<String, String>()
             try {
                 val embed = get("https://$domain/e/$id", mapOf("User-Agent" to UA), cookies)
                 if (embed.code != 200) continue
@@ -60,7 +60,7 @@ object DoodResolver {
                 if (cookies.isNotEmpty()) headers["Cookie"] = cookieHeader(cookies)
 
                 val stream = ResolvedStream(direct, headers)
-                if (looksPlayable(stream)) return stream
+                return stream
             } catch (e: Exception) {
                 // Next domain.
             }

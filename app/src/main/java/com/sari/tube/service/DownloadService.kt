@@ -1,4 +1,5 @@
 package com.sari.tube.service
+import com.sari.tube.engine.DownloadConfig
 
 import com.sari.tube.engine.MediaFormats
 import com.sari.tube.engine.rememberRequest
@@ -302,7 +303,10 @@ class DownloadService : Service() {
             var last = 0L
             try {
                 withContext(Dispatchers.IO) {
-                    SmartDownloader(extraHeaders = c.headers).download(c.url, temp, control) { ev ->
+                    SmartDownloader(
+                        config = DownloadConfig(probeBeforeDownload = c.label != "DoodStream"),
+                        extraHeaders = c.headers
+                    ).download(c.url, temp, control) { ev ->
                         if (ev is DownloadEvent.Progress) {
                             val now = System.currentTimeMillis()
                             if (now - last >= 1000) {
@@ -479,7 +483,10 @@ class DownloadService : Service() {
             for (c in candidates) {
                 if (control.isCancelled) throw DownloadCancelledException()
                 try {
-                    SmartDownloader(extraHeaders = c.headers).download(c.url, temp, control) { ev ->
+                    SmartDownloader(
+                        config = DownloadConfig(probeBeforeDownload = !c.label.contains("dood", ignoreCase = true)),
+                        extraHeaders = c.headers
+                    ).download(c.url, temp, control) { ev ->
                         if (ev is DownloadEvent.Progress) onProgress(c.fileName, ev.downloaded, ev.total, ev.bytesPerSec)
                     }
                     return c
