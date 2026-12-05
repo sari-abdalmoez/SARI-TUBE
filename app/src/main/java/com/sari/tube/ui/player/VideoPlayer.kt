@@ -119,7 +119,7 @@ private class PlayerUi(val player: ExoPlayer, private val audio: AudioManager?) 
     var speed by mutableFloatStateOf(player.playbackParameters.speed)
     var volume by mutableFloatStateOf(readDeviceVolume())
     var brightness by mutableFloatStateOf(-1f) // -1 means the system brightness
-    var fill by mutableStateOf(false)          // fit the full video frame without cropping
+    var fill by mutableStateOf(true)          // fit the full video frame without cropping
     var locked by mutableStateOf(false)
     var controlsVisible by mutableStateOf(true)
     var tick by mutableLongStateOf(0L)
@@ -290,6 +290,10 @@ private fun PlayerSurface(
                 // TextureView instead of SurfaceView: the picture stays attached to the window when the
                 // system bars or a screenshot toolbar change the window size.
                 (LayoutInflater.from(ctx).inflate(R.layout.view_player_surface, null) as PlayerView).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
                     player = ui.player
                 }
             },
@@ -683,6 +687,9 @@ private fun OptionRow(label: String, selected: Boolean, onClick: () -> Unit) {
 @Composable
 private fun FullscreenEffects(activity: Activity?, dialogWindow: Window?) {
     DisposableEffect(activity, dialogWindow) {
+        val previousOrientation =
+            activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+
         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         dialogWindow?.let { w ->
             // Without an explicit size the dialog keeps the portrait width, so the screens behind show
@@ -698,18 +705,10 @@ private fun FullscreenEffects(activity: Activity?, dialogWindow: Window?) {
             // A screenshot toolbar or a swipe can show the system bars, which shrinks the picture.
             // Hide them again at once and restate the full-size layout. This cannot loop: the listener
             // acts only while the bars are visible.
-            ViewCompat.setOnApplyWindowInsetsListener(w.decorView) { v, insets ->
-                if (insets.isVisible(WindowInsetsCompat.Type.systemBars())) {
-                    WindowInsetsControllerCompat(w, v).hide(WindowInsetsCompat.Type.systemBars())
-                }
-                w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-                ViewCompat.onApplyWindowInsets(v, insets)
-            }
         }
         onDispose {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            activity?.requestedOrientation = previousOrientation
             dialogWindow?.let { w ->
-                ViewCompat.setOnApplyWindowInsetsListener(w.decorView, null)
                 WindowCompat.setDecorFitsSystemWindows(w, true)
                 WindowInsetsControllerCompat(w, w.decorView).show(WindowInsetsCompat.Type.systemBars())
             }
