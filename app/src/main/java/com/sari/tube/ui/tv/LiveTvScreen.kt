@@ -75,36 +75,66 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.draw.shadow
+import androidx.compose.foundation.border
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.outlined.FavoriteBorder
 
 /** A stream that does not start (or stalls) for this long is replaced by another address of the channel. */
 private const val STALL_MS = 15_000L
 private const val LIVE_UA =
     "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36"
 
-/** The small TV button shown in the top-left corner of the home screen. */
+/**
+ * The two round buttons in the top-left corner of the home screen: live TV (the golden, glowing one) and the
+ * favorite channels. They sit in one pill so they read as a pair.
+ */
 @Composable
-fun LiveTvEntryButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Box(
+fun LiveTvEntryPill(onTv: () -> Unit, onFavorites: () -> Unit, modifier: Modifier = Modifier) {
+    val gold = MaterialTheme.colorScheme.primary
+    val shape = RoundedCornerShape(30.dp)
+    Row(
         modifier
-            .size(48.dp)
-            .shadow(8.dp, CircleShape)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primary)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f))
+            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), shape)
+            .padding(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Image(
-            painter = painterResource(R.drawable.ic_tv),
-            contentDescription = "القنوات المباشرة",
-            colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onPrimary),
-            modifier = Modifier.size(26.dp)
-        )
+        Box(
+            Modifier
+                .size(46.dp)
+                .shadow(10.dp, CircleShape, ambientColor = gold, spotColor = gold)
+                .clip(CircleShape)
+                .background(gold)
+                .clickable(onClick = onTv),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painterResource(R.drawable.ic_tv),
+                contentDescription = "القنوات المباشرة",
+                colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onPrimary),
+                modifier = Modifier.size(26.dp)
+            )
+        }
+        Box(
+            Modifier.size(46.dp).clip(CircleShape).clickable(onClick = onFavorites),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Outlined.FavoriteBorder,
+                contentDescription = "المفضلة",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 
 /** Live channels: a searchable list. Tapping a channel opens its player. */
 @Composable
-fun LiveTvScreen(onBack: () -> Unit) {
+fun LiveTvScreen(onBack: () -> Unit, favoritesOnly: Boolean = false) {
+    val context = LocalContext.current
+    val favorites = remember { LiveFavorites.of(context) }
     var channels by remember { mutableStateOf<List<LiveChannel>?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var loadAttempt by remember { mutableIntStateOf(0) }
@@ -112,9 +142,11 @@ fun LiveTvScreen(onBack: () -> Unit) {
     var selectedKey by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(loadAttempt) {
+        // The favorites screen needs no playlist: every favorite carries its own stream addresses.
+        if (favoritesOnly) return@LaunchedEffect
         loadError = null
         try {
-            channels = LiveTvSource.channels()
+            channels = LiveTvSource.channels(context.cacheDir)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -122,7 +154,7 @@ fun LiveTvScreen(onBack: () -> Unit) {
         }
     }
 
-    val list = channels
+    val list = if (favoritesOnly) favorites.items else channels
     val selected = if (list != null && selectedKey != null) list.firstOrNull { it.key == selectedKey } else null
 
     if (selected != null) {
@@ -142,7 +174,7 @@ fun LiveTvScreen(onBack: () -> Unit) {
                 Icon(Icons.Filled.ArrowBack, contentDescription = "رجوع", tint = MaterialTheme.colorScheme.onBackground)
             }
             Text(
-                "القنوات المباشرة",
+                if (favoritesOnly) "المفضلة" else "القنوات المباشرة",
                 color = MaterialTheme.colorScheme.onBackground,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold
@@ -159,7 +191,7 @@ fun LiveTvScreen(onBack: () -> Unit) {
         Spacer(Modifier.height(12.dp))
 
         when {
-            loadError != null -> Column(
+            loadError != null && !favoritesOnly -> Column(
                 Modifier.fillMaxSize(),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
@@ -179,12 +211,24 @@ fun LiveTvScreen(onBack: () -> Unit) {
                 val shown = remember(list, query) { list.filter { matches(it.name, query) } }
                 if (shown.isEmpty()) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("لا توجد قنوات مطابقة لبحثك.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            if (favoritesOnly && list.isEmpty()) {
+                                "لا توجد قنوات في المفضلة بعد. اضغط على القلب بجانب أي قناة لإضافتها."
+                            } else {
+                                "لا توجد قنوات مطابقة لبحثك."
+                            },
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 } else {
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(shown, key = { it.key }) { ch ->
-                            ChannelRow(ch) { selectedKey = ch.key }
+                            ChannelRow(
+                                channel = ch,
+                                favorite = favorites.isFavorite(ch.key),
+                                onToggleFavorite = { favorites.toggle(ch) },
+                                onClick = { selectedKey = ch.key }
+                            )
                         }
                     }
                 }
@@ -211,7 +255,12 @@ private fun soundOf(text: String): String =
     SearchText.tokens(text).joinToString("") { SearchText.phoneticKey(it) }
 
 @Composable
-private fun ChannelRow(channel: LiveChannel, onClick: () -> Unit) {
+private fun ChannelRow(
+    channel: LiveChannel,
+    favorite: Boolean,
+    onToggleFavorite: () -> Unit,
+    onClick: () -> Unit
+) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -250,6 +299,14 @@ private fun ChannelRow(channel: LiveChannel, onClick: () -> Unit) {
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
+        // An empty heart adds the channel to the favorites; a full one removes it. It is saved at once.
+        IconButton(onClick = onToggleFavorite) {
+            Icon(
+                if (favorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                contentDescription = if (favorite) "إزالة من المفضلة" else "إضافة إلى المفضلة",
+                tint = if (favorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 
@@ -283,7 +340,7 @@ fun LiveTvPlayer(channel: LiveChannel, onClose: () -> Unit) {
             while (next == null && session.canRefresh()) {
                 session.markRefreshed()
                 val extra = try {
-                    LiveTvSource.alternatives(channel, LiveTvSource.channels(forceRefresh = true))
+                    LiveTvSource.alternatives(channel, LiveTvSource.channels(context.cacheDir, forceRefresh = true))
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

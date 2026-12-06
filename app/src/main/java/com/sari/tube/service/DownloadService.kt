@@ -44,6 +44,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import com.sari.tube.engine.BackupEngine
 import kotlinx.coroutines.withContext
 import com.sari.tube.engine.MediaKind
+import com.sari.tube.engine.DoodResolver
 
 /**
  * Background downloads with notifications. A link is downloaded through yt-dlp using the format the
@@ -154,6 +155,24 @@ class DownloadService : Service() {
     private suspend fun downloadSmart(
         id: Int, input: String, url: String, control: DownloadControl, selector: String, audioOnly: Boolean
     ) {
+        // DoodStream embeds: the backup engine answers in seconds, while yt-dlp can spend a long time (and an
+        // engine update) before it fails. So these addresses go to the backup engine first, and yt-dlp stays
+        // the fallback. Other sites keep the order yt-dlp, backup engine, direct engine.
+        var backupError = "لم يُجرَّب"
+        var backupTried = false
+        if (DoodResolver.isDoodUrl(url) || url.contains("dood", ignoreCase = true)) {
+            backupTried = true
+            try {
+                downloadBackup(id, input, control)
+                return
+            } catch (e: DownloadCancelledException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "backup engine (first) failed: ${e.message}")
+                backupError = e.message ?: "فشل"
+            }
+        }
+
         val ytFailure: YtDlpException = try {
             downloadWithYtDlp(id, url, control, selector, audioOnly)
             return
@@ -193,15 +212,16 @@ class DownloadService : Service() {
         }
 
         // Automatic switch: the backup engine runs straight after yt-dlp fails. No message is shown for it.
-        var backupError = "لم يُجرَّب"
-        try {
-            downloadBackup(id, input, control)
-            return
-        } catch (e: DownloadCancelledException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "backup engine failed: ${e.message}")
-            backupError = e.message ?: "فشل"
+        if (!backupTried) {
+            try {
+                downloadBackup(id, input, control)
+                return
+            } catch (e: DownloadCancelledException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "backup engine failed: ${e.message}")
+                backupError = e.message ?: "فشل"
+            }
         }
 
         // The direct engine is the last resort: it accepts only a verified direct media URL.

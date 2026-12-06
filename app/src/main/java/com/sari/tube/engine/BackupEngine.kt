@@ -12,8 +12,11 @@ import java.util.Locale
  * video/source tags and nested iframes with bounded network usage.
  */
 object BackupEngine {
-    private const val UA =
-        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36"
+    // The script's headers: a desktop User-Agent for pages, the short one for the media request.
+    private const val PAGE_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+    private const val STREAM_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+    private const val MAX_REDIRECTS = 6
 
     private const val MAX_DEPTH = 3
     private const val MAX_FRAMES_PER_PAGE = 8
@@ -57,6 +60,7 @@ object BackupEngine {
 
         collect(
             start,
+            referer = start,
             depth = 0,
             found = found,
             visited = visited,
@@ -70,6 +74,7 @@ object BackupEngine {
 
     private fun collect(
         pageUrl: String,
+        referer: String,
         depth: Int,
         found: MutableMap<String, Candidate>,
         visited: MutableSet<String>,
@@ -79,23 +84,18 @@ object BackupEngine {
         if (!visited.add(pageUrl)) return
         if (pageCounter() > MAX_PAGES) return
 
-        if (DoodResolver.isDoodUrl(pageUrl)) {
-            runCatching { DoodResolver.resolve(pageUrl) }
-                .getOrNull()
-                ?.let { result ->
-                    val id = DoodResolver.extractId(pageUrl) ?: "video"
-                    found.putIfAbsent(
-                        result.url,
-                        Candidate(
-                            result.url,
-                            result.headers,
-                            "DoodStream",
-                            "doodstream_$id.mp4",
-                            "video/mp4"
-                        )
-                    )
-                }
-            return
+        // The script's rule: an address with "dood", "/e/" or "/d/" is a DoodStream embed (mirror domains
+        // serve the same id). When DoodStream gives nothing, the page is still scanned like any other.
+        if (DoodResolver.looksLikeEmbed(pageUrl)) {
+            val dood = runCatching { DoodResolver.resolve(pageUrl) }.getOrNull()
+            if (dood != null) {
+                val id = DoodResolver.extractId(pageUrl) ?: "video"
+                found.putIfAbsent(
+                    dood.url,
+                    Candidate(dood.url, dood.headers, "DoodStream", "doodstream_$id.mp4", "video/mp4")
+                )
+                return
+            }
         }
 
         if (isMediaUrl(pageUrl)) {
@@ -103,7 +103,7 @@ object BackupEngine {
             return
         }
 
-        val page = fetchPage(pageUrl) ?: return
+        val page = fetchPage(pageUrl, referer) ?: return
         val html = decodePage(page.html)
         val baseUrl = page.finalUrl
 
@@ -140,8 +140,10 @@ object BackupEngine {
 
         for (frame in frames) {
             if (found.size >= 40) break
+            // The frame is requested with the page that contains it as Referer, as the script does.
             collect(
                 frame,
+                baseUrl,
                 depth + 1,
                 found,
                 visited,
@@ -150,59 +152,58 @@ object BackupEngine {
         }
     }
 
-    private fun fetchPage(url: String): Page? {
-        var connection: HttpURLConnection? = null
+    private fun fetchPage(url: String, referer: String): Page? {
+        var current = url
+        for (hop in 0..MAX_REDIRECTS) {
+            var connection: HttpURLConnection? = null
+            try {
+                connection = URL(current).openConnection() as HttpURLConnection
+                connection.connectTimeout = 10_000
+                connection.readTimeout = 15_000
+                // Redirects are followed by hand: HttpURLConnection refuses to follow http -> https
+                // (and the reverse), while the script's HTTP library follows both.
+                connection.instanceFollowRedirects = false
+                connection.requestMethod = "GET"
+                connection.setRequestProperty("User-Agent", PAGE_UA)
+                connection.setRequestProperty("Referer", referer)
+                connection.setRequestProperty(
+                    "Accept",
+                    "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+                )
 
-        return try {
-            connection = URL(url).openConnection() as HttpURLConnection
-            connection.connectTimeout = 12_000
-            connection.readTimeout = 18_000
-            connection.instanceFollowRedirects = true
-            connection.requestMethod = "GET"
-            connection.setRequestProperty("User-Agent", UA)
-            connection.setRequestProperty("Referer", url)
-            connection.setRequestProperty(
-                "Accept",
-                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
-            )
-
-            val status = connection.responseCode
-            if (status !in 200..299) return null
-
-            val contentType = connection.contentType.orEmpty()
-            if (contentType.contains("video/", ignoreCase = true) ||
-                contentType.contains("application/octet-stream", ignoreCase = true)
-            ) return null
-
-            val headers = LinkedHashMap<String, String>()
-            headers["User-Agent"] = UA
-            headers["Referer"] = url
-
-            val cookies = connection.headerFields
-                .filterKeys { it.equals("Set-Cookie", ignoreCase = true) }
-                .values.flatten()
-                .mapNotNull { it.substringBefore(';').takeIf(String::isNotBlank) }
-
-            if (cookies.isNotEmpty()) {
-                headers["Cookie"] = cookies.joinToString("; ")
-            }
-
-            val output = StringBuilder()
-            connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
-                val buffer = CharArray(8192)
-                while (output.length < MAX_PAGE_CHARS) {
-                    val count = reader.read(buffer)
-                    if (count <= 0) break
-                    output.append(buffer, 0, count)
+                val status = connection.responseCode
+                if (status in 300..399 && hop < MAX_REDIRECTS) {
+                    val location = connection.getHeaderField("Location") ?: return null
+                    current = URL(URL(current), location).toString()
+                    continue
                 }
-            }
+                if (status !in 200..299) return null
 
-            Page(output.toString(), connection.url.toString(), headers)
-        } catch (_: Exception) {
-            null
-        } finally {
-            connection?.disconnect()
+                val contentType = connection.contentType.orEmpty()
+                if (contentType.contains("video/", ignoreCase = true) ||
+                    contentType.contains("application/octet-stream", ignoreCase = true)
+                ) return null
+
+                val output = StringBuilder()
+                connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                    val buffer = CharArray(8192)
+                    while (output.length < MAX_PAGE_CHARS) {
+                        val count = reader.read(buffer)
+                        if (count <= 0) break
+                        output.append(buffer, 0, count)
+                    }
+                }
+
+                // The media request carries what the script sends: the User-Agent and the page as Referer.
+                val headers = linkedMapOf("User-Agent" to STREAM_UA, "Referer" to current)
+                return Page(output.toString(), current, headers)
+            } catch (e: Exception) {
+                return null
+            } finally {
+                connection?.disconnect()
+            }
         }
+        return null
     }
 
     private fun decodePage(input: String): String {
@@ -228,9 +229,13 @@ object BackupEngine {
             result.startsWith("#")
         ) return null
 
-        result = runCatching {
-            URLDecoder.decode(result.replace("+", "%2B"), "UTF-8")
-        }.getOrDefault(result)
+        // Only an address that is itself percent-encoded ("http%3A%2F%2F...") is decoded. A normal address keeps
+        // its escapes, because signed media URLs break when they are changed.
+        if (result.startsWith("http%3A", ignoreCase = true) || result.startsWith("https%3A", ignoreCase = true)) {
+            result = runCatching {
+                URLDecoder.decode(result.replace("+", "%2B"), "UTF-8")
+            }.getOrDefault(result)
+        }
 
         return result.takeIf {
             it.startsWith("http://", true) ||
@@ -284,7 +289,7 @@ object BackupEngine {
 
         val headers = LinkedHashMap<String, String>()
         headers.putAll(inheritedHeaders)
-        headers["User-Agent"] = UA
+        headers["User-Agent"] = STREAM_UA
         headers["Referer"] = referer
 
         found.putIfAbsent(

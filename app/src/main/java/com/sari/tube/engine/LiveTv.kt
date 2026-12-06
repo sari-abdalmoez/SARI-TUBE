@@ -2,14 +2,19 @@ package com.sari.tube.engine
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 
 /** One channel with every stream address the playlist lists for it, in playlist order. */
 data class LiveChannel(val name: String, val logo: String, val urls: List<String>) {
@@ -49,20 +54,51 @@ object LiveTvSource {
 
     /** Playlists are downloaded three at a time, so a low-end phone is not flooded with connections. */
     private val FETCH_PERMITS = Semaphore(3)
+
+    /** Downloads started here are not tied to the screen that asked, so slow ones can finish in the background. */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private const val CACHE_MS = 30 * 60 * 1000L
-    private const val TIMEOUT_MS = 15_000
+    private const val TIMEOUT_MS = 8_000
+    private const val DISK_NAME = "live_channels.json"
+    private const val DISK_FRESH_MS = 6 * 60 * 60 * 1000L
+    private const val MIN_REFRESH_GAP_MS = 2 * 60 * 1000L
+    /** The first playlists are awaited at most this long, and only [GRACE_MS] once one of them has arrived. */
+    private const val FIRST_WAIT_MS = 9_000L
+    private const val GRACE_MS = 3_500L
     private const val MAX_CHARS = 8_000_000
     private const val UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36"
 
     @Volatile private var cache: List<LiveChannel>? = null
     @Volatile private var cachedAt = 0L
 
-    suspend fun channels(forceRefresh: Boolean = false): List<LiveChannel> = withContext(Dispatchers.IO) {
-        val known = cache
-        if (!forceRefresh && known != null && System.currentTimeMillis() - cachedAt < CACHE_MS) return@withContext known
-        val lists = coroutineScope {
-            PLAYLIST_URLS.map { url ->
-                async {
+    /**
+     * The merged channel list. Order of sources: memory, then the file in [cacheDir] (kept six hours, so opening
+     * the TV screen is instant), then the network. On the network the first lists are awaited for a short time
+     * only; slower playlists finish in the background and refresh the cache for the next opening.
+     * [forceRefresh] asks for a newer list, but never more often than every two minutes.
+     */
+    suspend fun channels(cacheDir: File? = null, forceRefresh: Boolean = false): List<LiveChannel> =
+        withContext(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            val memory = cache
+            val maxAge = if (forceRefresh) MIN_REFRESH_GAP_MS else CACHE_MS
+            if (memory != null && now - cachedAt < maxAge) return@withContext memory
+
+            var stale = memory
+            if (!forceRefresh && memory == null && cacheDir != null) {
+                val disk = readDisk(cacheDir)
+                if (disk != null) {
+                    stale = disk.first
+                    if (now - disk.second < DISK_FRESH_MS) {
+                        cache = disk.first
+                        cachedAt = disk.second
+                        return@withContext disk.first
+                    }
+                }
+            }
+
+            val jobs = PLAYLIST_URLS.map { url ->
+                scope.async {
                     FETCH_PERMITS.withPermit {
                         try {
                             parse(download(url))
@@ -71,17 +107,82 @@ object LiveTvSource {
                         }
                     }
                 }
-            }.awaitAll()
-        }.filter { it.isNotEmpty() }
+            }
+            val collected = ArrayList<List<LiveChannel>>()
+            val pending = jobs.toMutableList()
+            while (pending.isNotEmpty()) {
+                val elapsed = System.currentTimeMillis() - now
+                if (elapsed >= FIRST_WAIT_MS) break
+                if (elapsed >= GRACE_MS && collected.any { it.isNotEmpty() }) break
+                val done = pending.filter { it.isCompleted }
+                for (job in done) {
+                    collected += job.await()
+                    pending.remove(job)
+                }
+                if (pending.isNotEmpty()) delay(100)
+            }
 
-        if (lists.isEmpty()) {
-            known?.let { return@withContext it }
-            throw IOException("تعذّر تحميل قوائم القنوات")
+            val first = collected.filter { it.isNotEmpty() }
+            if (first.isEmpty()) {
+                stale?.let { return@withContext it }
+                throw IOException("تعذّر تحميل قوائم القنوات")
+            }
+            val merged = merge(first)
+            cache = merged
+            cachedAt = System.currentTimeMillis()
+            writeDisk(cacheDir, merged)
+
+            // Slower playlists are added when they arrive. They are used the next time the screen opens.
+            if (pending.isNotEmpty()) {
+                val rest = pending.toList()
+                scope.launch {
+                    val more = rest.map { it.await() }.filter { it.isNotEmpty() }
+                    if (more.isNotEmpty()) {
+                        val all = merge(first + more)
+                        cache = all
+                        cachedAt = System.currentTimeMillis()
+                        writeDisk(cacheDir, all)
+                    }
+                }
+            }
+            merged
         }
-        val merged = merge(lists)
-        cache = merged
-        cachedAt = System.currentTimeMillis()
-        merged
+
+    private fun readDisk(dir: File): Pair<List<LiveChannel>, Long>? = try {
+        val file = File(dir, DISK_NAME)
+        if (!file.exists()) {
+            null
+        } else {
+            val root = JSONObject(file.readText())
+            val array = root.getJSONArray("c")
+            val list = ArrayList<LiveChannel>(array.length())
+            for (i in 0 until array.length()) {
+                val c = array.getJSONObject(i)
+                val u = c.getJSONArray("u")
+                list += LiveChannel(c.getString("n"), c.optString("l"), (0 until u.length()).map { u.getString(it) })
+            }
+            list to root.getLong("t")
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun writeDisk(dir: File?, list: List<LiveChannel>) {
+        if (dir == null) return
+        try {
+            val array = JSONArray()
+            for (ch in list) {
+                array.put(
+                    JSONObject()
+                        .put("n", ch.name)
+                        .put("l", ch.logo)
+                        .put("u", JSONArray(ch.urls))
+                )
+            }
+            File(dir, DISK_NAME).writeText(JSONObject().put("t", System.currentTimeMillis()).put("c", array).toString())
+        } catch (e: Exception) {
+            // The cache is only an optimization.
+        }
     }
 
     /** Joins several parsed playlists. A channel with the same key in two lists keeps every address once. */

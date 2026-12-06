@@ -58,11 +58,12 @@ class SmartDownloader(
 ) {
 
     fun download(
-        url: String,
+        sourceUrl: String,
         output: File,
         control: DownloadControl = DownloadControl(),
         onEvent: (DownloadEvent) -> Unit = {}
     ): File {
+        val url = resolveRedirects(sourceUrl)
         output.parentFile?.mkdirs()
         val probe = if (config.probeBeforeDownload) probe(url) else Probe(-1L, false, null)
         val partsDir = File(output.parentFile, output.name + ".parts").apply { mkdirs() }
@@ -203,6 +204,8 @@ class SmartDownloader(
                         throw IOException("HTTP ${conn.responseCode}")
                     }
                     checkMediaType(conn)
+                    // Without a probe the size is not known yet: take it from this answer, for the progress bar.
+                    ticker.setTotalIfUnknown(conn.contentLengthLong)
                     conn.inputStream.use { input ->
                         val prefix = readPrefix(input)
                         checkMediaPreview(prefix)
@@ -232,6 +235,38 @@ class SmartDownloader(
     }
 
     // ---------- Helpers ----------
+
+    /**
+     * HttpURLConnection does not follow a redirect from http to https (the Python library of the backup script
+     * does), so an http address is resolved by hand first. https addresses are used as they are.
+     */
+    private fun resolveRedirects(start: String): String {
+        if (!start.startsWith("http://", ignoreCase = true)) return start
+        var current = start
+        for (hop in 0 until 6) {
+            val conn = URL(current).openConnection() as HttpURLConnection
+            try {
+                conn.connectTimeout = config.connectTimeoutMs
+                conn.readTimeout = config.readTimeoutMs
+                conn.instanceFollowRedirects = false
+                conn.setRequestProperty("User-Agent", "SariTube/0.1 (Android)")
+                extraHeaders.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+                conn.setRequestProperty("Range", "bytes=0-0")
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val location = conn.getHeaderField("Location") ?: return current
+                    current = URL(URL(current), location).toString()
+                } else {
+                    return current
+                }
+            } catch (e: IOException) {
+                return current
+            } finally {
+                conn.disconnect()
+            }
+        }
+        return current
+    }
 
     private fun probe(url: String): Probe {
         var attempt = 0
@@ -369,12 +404,16 @@ class SmartDownloader(
 
 /** Throttles progress callbacks and computes speed. */
 private class ProgressTicker(
-    private val total: Long,
+    private var total: Long,
     private val intervalMs: Long,
     private val onEvent: (DownloadEvent) -> Unit
 ) {
     private var lastTime = System.currentTimeMillis()
     private var lastBytes = 0L
+
+    fun setTotalIfUnknown(value: Long) {
+        if (total <= 0L && value > 0L) total = value
+    }
 
     fun tick(downloaded: Long) {
         val now = System.currentTimeMillis()

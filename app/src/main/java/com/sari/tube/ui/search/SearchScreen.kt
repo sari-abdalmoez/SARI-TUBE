@@ -46,6 +46,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.key
@@ -270,6 +271,28 @@ fun SearchScreen(
                                 }
                                 items(s.info, key = { "i_${it.id}" }) { item ->
                                     InfoCard(item) { openInBrowser(context, item.url) }
+                                }
+                            }
+                            // Web pages are still being checked: a small line says more results may follow.
+                            if (s.webPending) {
+                                item(key = "web_pending") {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            "جارٍ فحص مواقع الويب…",
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontSize = 12.sp
+                                        )
+                                    }
                                 }
                             }
                             // The next-page indicator sits below the last result, never above the list.

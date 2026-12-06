@@ -11,15 +11,20 @@ data class ResolvedStream(val url: String, val headers: Map<String, String>)
  * DoodStream extraction, ported from the original script:
  * embed page -> pass_md5 path -> base URL -> random suffix, token and expiry appended.
  *
- * Every hop is followed by hand (up to [MAX_REDIRECTS]), so cookies set by a redirecting response are not lost
- * and the Referer always names the page the browser would be on. The final address is probed before it is
- * returned: a link that answers with HTML or an error page is rejected, and the next domain is tried.
- * Returns null on any failure, so the caller can fall back to another engine.
+ * Every hop is followed by hand (up to [MAX_REDIRECTS]), so cookies set by a redirecting response are not lost.
+ * The requests use the same headers as the script: the stream request carries only the User-Agent and the embed
+ * page as Referer. Returns null on any failure or after [BUDGET_MS], so the caller can fall back to another engine.
  */
 object DoodResolver {
     private val DOMAINS = listOf("dood.to", "dood.so", "dood.ws", "doodstream.com", "dood.re")
-    private const val UA =
-        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36"
+    // The same headers as the backup script that works in Pydroid. A mobile User-Agent and extra cookies are
+    // not sent: the script sends none, and the server answers it.
+    private const val PAGE_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+    private const val STREAM_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+
+    /** All domains together may not use more time than this, so a blocked network does not hang the download. */
+    private const val BUDGET_MS = 25_000L
     private const val CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
     private const val MAX_REDIRECTS = 5
     private val ID_IN_PATH = Regex("""/(?:d|e)/([A-Za-z0-9]+)""")
@@ -31,6 +36,15 @@ object DoodResolver {
         return DOMAINS.any { host == it || host.endsWith(".$it") }
     }
 
+    /**
+     * The script's rule for any address: it is treated as DoodStream when it contains "dood", "/e/" or "/d/".
+     * DoodStream has many mirror domains that serve the same video id, so the id is tried on the known domains.
+     */
+    fun looksLikeEmbed(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("dood") || lower.contains("/e/") || lower.contains("/d/")
+    }
+
     fun extractId(input: String): String? {
         ID_IN_PATH.find(input)?.let { return it.groupValues[1] }
         val trimmed = input.trim()
@@ -39,28 +53,28 @@ object DoodResolver {
 
     fun resolve(input: String): ResolvedStream? {
         val id = extractId(input) ?: return null
+        val deadline = System.currentTimeMillis() + BUDGET_MS
         for (domain in DOMAINS) {
+            if (System.currentTimeMillis() > deadline) break
             val cookies = LinkedHashMap<String, String>()
             try {
-                val embed = get("https://$domain/e/$id", mapOf("User-Agent" to UA), cookies)
+                val target = "https://$domain/e/$id"
+                val embed = get(target, mapOf("User-Agent" to PAGE_UA, "Referer" to target), cookies)
                 if (embed.code != 200) continue
                 val path = PASS_MD5.find(embed.body)?.groupValues?.get(1) ?: continue
                 val token = path.substringAfterLast('/')
                 // The base URL is requested from the host the embed page finally lives on.
                 val base = get(
                     URL(URL(embed.finalUrl), path).toString(),
-                    mapOf("User-Agent" to UA, "Referer" to embed.finalUrl),
+                    mapOf("User-Agent" to PAGE_UA, "Referer" to target),
                     cookies
                 ).body.trim()
-                if (!base.startsWith("http")) continue
+                if (!base.startsWith("http") || base.any { it.isWhitespace() }) continue
 
                 val random = (1..10).map { CHARS[Random.nextInt(CHARS.length)] }.joinToString("")
                 val direct = "$base$random?token=$token&expiry=${System.currentTimeMillis()}"
-                val headers = linkedMapOf("User-Agent" to UA, "Referer" to embed.finalUrl)
-                if (cookies.isNotEmpty()) headers["Cookie"] = cookieHeader(cookies)
-
-                val stream = ResolvedStream(direct, headers)
-                return stream
+                // Same headers as the script's download request: User-Agent and the embed page as Referer.
+                return ResolvedStream(direct, linkedMapOf("User-Agent" to STREAM_UA, "Referer" to target))
             } catch (e: Exception) {
                 // Next domain.
             }
@@ -79,8 +93,8 @@ object DoodResolver {
         for (hop in 0..MAX_REDIRECTS) {
             val conn = URL(current).openConnection() as HttpURLConnection
             try {
-                conn.connectTimeout = 10_000
-                conn.readTimeout = 15_000
+                conn.connectTimeout = 8_000
+                conn.readTimeout = 10_000
                 conn.instanceFollowRedirects = false
                 headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
                 if (cookies.isNotEmpty()) conn.setRequestProperty("Cookie", cookieHeader(cookies))

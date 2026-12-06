@@ -18,8 +18,8 @@ import java.net.URLEncoder
  */
 object TitleResolver {
     /** The whole lookup, one request, must finish inside this time. */
-    private const val TIMEOUT_MS = 2_500L
-    private const val HTTP_TIMEOUT_MS = 2_000
+    private const val TIMEOUT_MS = 1_200L
+    private const val HTTP_TIMEOUT_MS = 1_000
     private const val MAX_ALTERNATIVES = 2
     private const val CACHE_SIZE = 32
 

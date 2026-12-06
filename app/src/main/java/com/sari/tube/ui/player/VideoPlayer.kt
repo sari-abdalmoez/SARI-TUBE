@@ -102,6 +102,9 @@ import kotlin.math.roundToInt
 import android.view.LayoutInflater
 import androidx.core.view.ViewCompat
 import com.sari.tube.R
+import android.view.Gravity
+import android.view.WindowManager
+import androidx.compose.ui.platform.LocalConfiguration
 
 private val Accent = Color(0xFFFFB300)
 private val Dim = Color(0x66000000)
@@ -686,6 +689,25 @@ private fun OptionRow(label: String, selected: Boolean, onClick: () -> Unit) {
 /** Hides the system bars and locks landscape while the player is open. Both are restored on close. */
 @Composable
 private fun FullscreenEffects(activity: Activity?, dialogWindow: Window?) {
+    // The activity is rotated to landscape after this window has opened. Some devices keep the old portrait
+    // width of the window until another layout event happens: a screenshot, or another window opening (the
+    // settings menu). That is why the picture sat in a narrow column and "filled the screen by itself" after
+    // the "..." button was pressed. The full-screen layout is therefore restated when the size changes, and
+    // again after the rotation animation.
+    val configuration = LocalConfiguration.current
+    LaunchedEffect(
+        dialogWindow,
+        configuration.orientation,
+        configuration.screenWidthDp,
+        configuration.screenHeightDp
+    ) {
+        val w = dialogWindow ?: return@LaunchedEffect
+        repeat(4) {
+            applyFullWindow(w)
+            delay(250)
+        }
+    }
+
     DisposableEffect(activity, dialogWindow) {
         val previousOrientation =
             activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -702,9 +724,6 @@ private fun FullscreenEffects(activity: Activity?, dialogWindow: Window?) {
                 systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 hide(WindowInsetsCompat.Type.systemBars())
             }
-            // A screenshot toolbar or a swipe can show the system bars, which shrinks the picture.
-            // Hide them again at once and restate the full-size layout. This cannot loop: the listener
-            // acts only while the bars are visible.
         }
         onDispose {
             activity?.requestedOrientation = previousOrientation
@@ -714,6 +733,18 @@ private fun FullscreenEffects(activity: Activity?, dialogWindow: Window?) {
             }
         }
     }
+}
+
+/** Makes the dialog window cover the whole display, including the area next to a camera cut-out. */
+private fun applyFullWindow(w: Window) {
+    val lp = w.attributes
+    lp.width = ViewGroup.LayoutParams.MATCH_PARENT
+    lp.height = ViewGroup.LayoutParams.MATCH_PARENT
+    lp.gravity = Gravity.FILL
+    lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+    // Setting the attributes makes the window manager size the window again.
+    w.attributes = lp
+    w.decorView.requestLayout()
 }
 
 /** Current time, refreshed every 10 seconds. */

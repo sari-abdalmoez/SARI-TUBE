@@ -50,7 +50,9 @@ enum class SearchTab(val label: String) {
 data class SearchBundle(
     val items: List<VideoItem>,
     val uncertain: List<VideoItem> = emptyList(),
-    val info: List<VideoItem> = emptyList()
+    val info: List<VideoItem> = emptyList(),
+    /** True while the web pages are still being checked and only the YouTube results are shown. */
+    val webPending: Boolean = false
 ) {
     val isEmpty: Boolean get() = items.isEmpty() && uncertain.isEmpty() && info.isEmpty()
 }
@@ -62,7 +64,8 @@ sealed interface SearchUiState {
         val items: List<VideoItem>,
         val hasMore: Boolean = false,
         val uncertain: List<VideoItem> = emptyList(),
-        val info: List<VideoItem> = emptyList()
+        val info: List<VideoItem> = emptyList(),
+        val webPending: Boolean = false
     ) : SearchUiState
     data class Failed(val message: String) : SearchUiState
 }
@@ -214,7 +217,10 @@ class SearchViewModel(private val saved: SavedStateHandle) : ViewModel() {
         state = SearchUiState.Loading
         searchJob = viewModelScope.launch {
             try {
-                val bundle = loadResults(q, selectedTab, limit)
+                val bundle = loadResults(q, selectedTab, limit) { early ->
+                    // The first results appear as soon as YouTube answers.
+                    if (seq == requestSeq) state = readyFrom(early)
+                }
                 if (seq != requestSeq) return@launch
                 cache[cacheKey] = bundle
                 state = readyFrom(bundle)
@@ -234,7 +240,8 @@ class SearchViewModel(private val saved: SavedStateHandle) : ViewModel() {
      */
     fun loadMore() {
         val ready = state as? SearchUiState.Ready ?: return
-        if (!ready.hasMore || loadingMore || loadMoreJob?.isActive == true) return
+        // While the web pages of the first batch are still being checked, a second batch would repeat that work.
+        if (!ready.hasMore || ready.webPending || loadingMore || loadMoreJob?.isActive == true) return
 
         val q = query.trim()
         val selectedTab = tab
@@ -261,7 +268,9 @@ class SearchViewModel(private val saved: SavedStateHandle) : ViewModel() {
     }
 
     private fun readyFrom(bundle: SearchBundle) =
-        SearchUiState.Ready(bundle.items, hasMoreFor(bundle.items), bundle.uncertain, bundle.info)
+        SearchUiState.Ready(
+            bundle.items, hasMoreFor(bundle.items), bundle.uncertain, bundle.info, bundle.webPending
+        )
 
     private fun hasMoreFor(items: List<VideoItem>): Boolean = items.count { isYoutube(it) } >= limit
 
@@ -285,7 +294,8 @@ class SearchViewModel(private val saved: SavedStateHandle) : ViewModel() {
     private suspend fun loadResults(
         q: String,
         source: SearchTab,
-        count: Int
+        count: Int,
+        publish: (SearchBundle) -> Unit = {}
     ): SearchBundle {
         val key = "${source.name}:${q.lowercase()}"
         return when (source) {
@@ -300,6 +310,13 @@ class SearchViewModel(private val saved: SavedStateHandle) : ViewModel() {
                 }
 
                 val ytItems = SearchRanker.rerank(youtube.await().getOrElse { emptyList() }, parsed)
+
+                // YouTube answers first. Its results are shown at once; the slower check of web pages adds
+                // its results when it finishes, so the list is not held back by the slowest part.
+                if (web != null && !web.isCompleted && ytItems.isNotEmpty()) {
+                    val early = Seen()
+                    publish(SearchBundle(ytItems.filter { early.add(it) }, webPending = true))
+                }
                 val webResult = web?.await()?.getOrNull() ?: SearchBundle(emptyList())
 
                 // Someone who asks for a film or an episode wants a page that plays it before a video that is only about it.

@@ -95,7 +95,7 @@ import com.sari.tube.engine.UrlParser
 import com.sari.tube.service.DownloadService
 import com.sari.tube.ui.search.SearchScreen
 import com.sari.tube.ui.search.SearchViewModel
-import com.sari.tube.ui.tv.LiveTvEntryButton
+import com.sari.tube.ui.tv.LiveTvEntryPill
 import com.sari.tube.ui.tv.LiveTvScreen
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.runtime.CompositionLocalProvider
@@ -128,11 +128,13 @@ class MainActivity : ComponentActivity() {
                 var sheetUrl by rememberSaveable { mutableStateOf<String?>(null) }
                 var toolsPage by rememberSaveable { mutableStateOf(TOOLS_GRID) }
                 var showLiveTv by rememberSaveable { mutableStateOf(false) }
+                var showFavorites by rememberSaveable { mutableStateOf(false) }
 
                 // Back goes one step: search -> home, tools subpage -> tools grid, other tabs -> home.
-                BackHandler(enabled = showLiveTv || searching || tab != TAB_DOWNLOAD || toolsPage != TOOLS_GRID) {
+                BackHandler(enabled = showLiveTv || showFavorites || searching || tab != TAB_DOWNLOAD || toolsPage != TOOLS_GRID) {
                     when {
                         showLiveTv -> { showLiveTv = false }
+                        showFavorites -> { showFavorites = false }
                         searching -> { searching = false }
                         tab == TAB_TOOLS && toolsPage != TOOLS_GRID -> { toolsPage = TOOLS_GRID }
                         else -> { tab = TAB_DOWNLOAD }
@@ -143,6 +145,7 @@ class MainActivity : ComponentActivity() {
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         when {
                             showLiveTv -> LiveTvScreen(onBack = { showLiveTv = false })
+                            showFavorites -> LiveTvScreen(onBack = { showFavorites = false }, favoritesOnly = true)
                             searching -> {
                                 val vm = viewModel<SearchViewModel>()
                                 LaunchedEffect(pendingQuery) {
@@ -175,7 +178,8 @@ class MainActivity : ComponentActivity() {
                                     searching = true
                                 },
                                 onDownload = { url -> sheetUrl = url },
-                                onOpenTv = { showLiveTv = true }
+                                onOpenTv = { showLiveTv = true },
+                                onOpenFavorites = { showFavorites = true }
                             )
                         }
 
@@ -191,7 +195,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    if (!searching && !showLiveTv) {
+                    if (!searching && !showLiveTv && !showFavorites) {
                         BottomNav(selected = tab, onSelect = { tab = it })
                     }
                 }
@@ -310,7 +314,8 @@ private fun NavItem(label: String, icon: ImageVector, active: Boolean, onClick: 
 fun HomeScreen(
     onSearch: (String) -> Unit,
     onDownload: (String) -> Unit,
-    onOpenTv: () -> Unit = {}
+    onOpenTv: () -> Unit = {},
+    onOpenFavorites: () -> Unit = {}
 ) {
     val ctx = LocalContext.current
     var text by rememberSaveable { mutableStateOf(AppPrefs.lastSearch(ctx)) }
@@ -361,14 +366,15 @@ fun HomeScreen(
         contentAlignment = Alignment.Center
     ) {
         FloatingDecor(Modifier.fillMaxSize())
-        // The TV button sits in the physical top-right corner, whatever the app's text direction is.
+        // The TV and favorites buttons sit in the physical top-left corner, whatever the text direction is.
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-            LiveTvEntryButton(
-                onClick = onOpenTv,
+            LiveTvEntryPill(
+                onTv = onOpenTv,
+                onFavorites = onOpenFavorites,
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
+                    .align(Alignment.TopStart)
                     .statusBarsPadding()
-                    .padding(end = 20.dp, top = 20.dp)
+                    .padding(start = 20.dp, top = 20.dp)
             )
         }
         HomeHeader(
