@@ -57,7 +57,6 @@ fun AppTitle(text: String = "SARI LOOP", modifier: Modifier = Modifier) {
         ),
         label = "sari-loop-color"
     )
-
     Text(
         text = text,
         modifier = modifier,
@@ -105,6 +104,16 @@ fun SearchPill(
             Spacer(Modifier.width(12.dp))
 
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                if (value.isEmpty()) {
+                    Text(
+                        text = "ابحث...",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Light,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
                 BasicTextField(
                     value = value,
                     onValueChange = onValueChange,

@@ -1,35 +1,6 @@
 package com.sari.tube.ui
 
-import androidx.compose.material3.lightColorScheme
 import android.app.Activity
-import androidx.compose.runtime.SideEffect
-import androidx.compose.ui.platform.LocalView
-import androidx.core.view.WindowCompat
-
-import androidx.compose.foundation.isSystemInDarkTheme
-
-import com.sari.tube.engine.LinkInfo
-
-import androidx.compose.ui.platform.LocalContext
-
-import androidx.compose.ui.graphics.graphicsLayer
-
-import androidx.compose.animation.core.animateFloatAsState
-
-import kotlinx.coroutines.delay
-
-import com.sari.tube.engine.MediaFormats
-
-import androidx.lifecycle.LifecycleEventObserver
-
-import androidx.lifecycle.Lifecycle
-
-import androidx.compose.ui.platform.LocalLifecycleOwner
-
-import androidx.compose.runtime.DisposableEffect
-
-import androidx.activity.compose.BackHandler
-
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -37,15 +8,12 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.animateColor
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,13 +32,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,23 +51,32 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.sari.tube.engine.AppPrefs
 import com.sari.tube.engine.DoodResolver
+import com.sari.tube.engine.LinkInfo
+import com.sari.tube.engine.MediaFormats
 import com.sari.tube.engine.UrlParser
 import com.sari.tube.service.DownloadService
 import com.sari.tube.ui.search.SearchScreen
 import com.sari.tube.ui.search.SearchViewModel
 import com.sari.tube.ui.tv.LiveTvEntryPill
 import com.sari.tube.ui.tv.LiveTvScreen
-import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.runtime.CompositionLocalProvider
+import kotlinx.coroutines.delay
 
 private const val TAB_TOOLS = 0
 private const val TAB_PLAY = 1
@@ -112,7 +90,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Asked once at launch, so shared links that download in the background can show their progress.
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -130,14 +107,13 @@ class MainActivity : ComponentActivity() {
                 var showLiveTv by rememberSaveable { mutableStateOf(false) }
                 var showFavorites by rememberSaveable { mutableStateOf(false) }
 
-                // Back goes one step: search -> home, tools subpage -> tools grid, other tabs -> home.
                 BackHandler(enabled = showLiveTv || showFavorites || searching || tab != TAB_DOWNLOAD || toolsPage != TOOLS_GRID) {
                     when {
-                        showLiveTv -> { showLiveTv = false }
-                        showFavorites -> { showFavorites = false }
-                        searching -> { searching = false }
-                        tab == TAB_TOOLS && toolsPage != TOOLS_GRID -> { toolsPage = TOOLS_GRID }
-                        else -> { tab = TAB_DOWNLOAD }
+                        showLiveTv -> showLiveTv = false
+                        showFavorites -> showFavorites = false
+                        searching -> searching = false
+                        tab == TAB_TOOLS && toolsPage != TOOLS_GRID -> toolsPage = TOOLS_GRID
+                        else -> tab = TAB_DOWNLOAD
                     }
                 }
 
@@ -161,13 +137,9 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                             tab == TAB_TOOLS -> when (toolsPage) {
-                                TOOLS_DOWNLOAD -> SettingsScreen(
-                                    onBack = { toolsPage = TOOLS_GRID }
-                                )
+                                TOOLS_DOWNLOAD -> SettingsScreen(onBack = { toolsPage = TOOLS_GRID })
                                 else -> ToolsScreen(
-                                    onOpenDownloadSettings = {
-                                        toolsPage = TOOLS_DOWNLOAD
-                                    },
+                                    onOpenDownloadSettings = { toolsPage = TOOLS_DOWNLOAD },
                                     onBack = { tab = TAB_DOWNLOAD }
                                 )
                             }
@@ -183,12 +155,12 @@ class MainActivity : ComponentActivity() {
                             )
                         }
 
-                        sheetUrl?.let { u ->
+                        sheetUrl?.let { url ->
                             FormatSheet(
-                                url = u,
+                                url = url,
                                 onDismiss = { sheetUrl = null },
-                                onConfirm = { o ->
-                                    startDownload(u, o.selector, o.isAudio)
+                                onConfirm = { option ->
+                                    startDownload(url, option.selector, option.isAudio)
                                     sheetUrl = null
                                 }
                             )
@@ -204,17 +176,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startDownload(url: String, selector: String = "bv*+ba/b", audio: Boolean = false) {
-        if (!AppPrefs.allowMobileData(this) &&
-            !AppPrefs.isOnWifiOrEthernet(this)
-        ) {
-            Toast.makeText(
-                this,
-                "التنزيل مقيّد على Wi-Fi حسب الإعدادات",
-                Toast.LENGTH_LONG
-            ).show()
+        if (!AppPrefs.allowMobileData(this) && !AppPrefs.isOnWifiOrEthernet(this)) {
+            Toast.makeText(this, "التنزيل مقيّد على Wi-Fi حسب الإعدادات", Toast.LENGTH_LONG).show()
             return
         }
-
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -259,11 +224,10 @@ fun SariTheme(content: @Composable () -> Unit) {
             error = Color(0xFFC62828)
         )
     }
-    // Status and navigation bar icons must stay readable on the chosen theme.
     val view = LocalView.current
     SideEffect {
-        (view.context as? Activity)?.window?.let { w ->
-            val controller = WindowCompat.getInsetsController(w, view)
+        (view.context as? Activity)?.window?.let { window ->
+            val controller = WindowCompat.getInsetsController(window, view)
             controller.isAppearanceLightStatusBars = !dark
             controller.isAppearanceLightNavigationBars = !dark
         }
@@ -276,10 +240,12 @@ private fun BottomNav(selected: Int, onSelect: (Int) -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.background)
+            .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+            .background(MaterialTheme.colorScheme.surface)
             .navigationBarsPadding()
-            .padding(vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
     ) {
         NavItem("الأدوات", ToolsGrid, selected == TAB_TOOLS) { onSelect(TAB_TOOLS) }
         NavItem("تشغيل", PlayLibrary, selected == TAB_PLAY) { onSelect(TAB_PLAY) }
@@ -288,10 +254,14 @@ private fun BottomNav(selected: Int, onSelect: (Int) -> Unit) {
 
 @Composable
 private fun NavItem(label: String, icon: ImageVector, active: Boolean, onClick: () -> Unit) {
-    val scale by animateFloatAsState(targetValue = if (active) 1.14f else 1f, label = "navScale")
-    val tint = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+    val scale by animateFloatAsState(targetValue = if (active) 1.08f else 1f, label = "navScale")
+    val tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
     Column(
-        Modifier.clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 4.dp),
+        Modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 24.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Icon(
@@ -318,22 +288,20 @@ fun HomeScreen(
     onOpenFavorites: () -> Unit = {}
 ) {
     val ctx = LocalContext.current
-    var text by rememberSaveable { mutableStateOf(AppPrefs.lastSearch(ctx)) }
+    // Start empty on every visit; previous queries are intentionally not restored.
+    var text by rememberSaveable { mutableStateOf("") }
     val trimmed = text.trim()
-    val isLink = UrlParser.firstHttpUrl(trimmed) != null ||
-        DoodResolver.extractId(trimmed) != null
+    val isLink = UrlParser.firstHttpUrl(trimmed) != null || DoodResolver.extractId(trimmed) != null
 
     val clipboard = LocalClipboardManager.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var copiedLink by remember { mutableStateOf<String?>(null) }
     var dismissedLink by rememberSaveable { mutableStateOf<String?>(null) }
 
-    // Reads the clipboard when the app opens and whenever it returns to the foreground.
     DisposableEffect(lifecycleOwner) {
         fun readClipboard() {
             val clip = clipboard.getText()?.text?.trim().orEmpty()
             val link = clip.takeIf { UrlParser.firstHttpUrl(it) != null }
-            // The reminder appears at most twice for the same link.
             copiedLink = link?.takeIf { AppPrefs.clipboardReminders(ctx, it) < 2 }
             copiedLink?.let { AppPrefs.countClipboardReminder(ctx, it) }
         }
@@ -347,13 +315,12 @@ fun HomeScreen(
 
     var linkInfo by remember { mutableStateOf<LinkInfo?>(null) }
     LaunchedEffect(copiedLink) {
-        val l = copiedLink ?: return@LaunchedEffect
+        val link = copiedLink ?: return@LaunchedEffect
         linkInfo = null
-        runCatching { MediaFormats.fetch(l) }
-        linkInfo = MediaFormats.info(l)
+        runCatching { MediaFormats.fetch(link) }
+        linkInfo = MediaFormats.info(link)
     }
 
-    // Formats are read in the background once a link is complete, so the format sheet opens faster.
     LaunchedEffect(trimmed) {
         if (isLink) {
             delay(600)
@@ -361,30 +328,24 @@ fun HomeScreen(
         }
     }
 
-    Box(
-        Modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center
-    ) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         FloatingDecor(Modifier.fillMaxSize())
-        // The TV and favorites buttons sit in the physical top-left corner, whatever the text direction is.
+        // Keep the existing TV and favorites icons, aligned to the opposite (right) side.
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             LiveTvEntryPill(
                 onTv = onOpenTv,
                 onFavorites = onOpenFavorites,
                 modifier = Modifier
-                    .align(Alignment.TopStart)
+                    .align(Alignment.TopEnd)
                     .statusBarsPadding()
-                    .padding(start = 20.dp, top = 20.dp)
+                    .padding(end = 20.dp, top = 20.dp)
             )
         }
         HomeHeader(
             value = text,
             onValueChange = { text = it },
             onSearch = {
-                if (trimmed.isNotEmpty()) {
-                    AppPrefs.setLastSearch(ctx, trimmed)
-                    onSearch(trimmed)
-                }
+                if (trimmed.isNotEmpty()) onSearch(trimmed)
             },
             onDownloadLink = {
                 if (trimmed.isNotEmpty() && isLink) {
