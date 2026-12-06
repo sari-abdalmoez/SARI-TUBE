@@ -79,6 +79,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.common.C
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.ExoPlayer
@@ -210,6 +211,7 @@ fun VideoPlayer(
     }
 }
 
+@OptIn(UnstableApi::class)
 @Composable
 private fun PlayerContent(
     ui: PlayerUi,
@@ -236,13 +238,13 @@ private fun PlayerContent(
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
                     player = ui.player
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FIT)
                     useController = false
                 }
             },
             update = { view ->
                 if (view.player !== ui.player) view.player = ui.player
-                view.resizeMode = resizeMode
+                view.setResizeMode(resizeMode)
                 view.keepScreenOn = ui.isPlaying
                 view.requestLayout()
             },
