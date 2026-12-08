@@ -148,8 +148,8 @@ fun LiveTvScreen(onBack: () -> Unit, favoritesOnly: Boolean = false) {
         if (favoritesOnly) return@LaunchedEffect
         loadError = null
         try {
+            // channels() manages cache loading, network refresh and background completion.
             channels = LiveTvSource.channels(context.filesDir)
-            LiveTvSource.refreshChannelsInBackground(context.filesDir)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -343,11 +343,11 @@ fun LiveTvPlayer(channel: LiveChannel, onClose: () -> Unit) {
             while (next == null && session.canRefresh()) {
                 session.markRefreshed()
                 val extra = try {
-                    run {
-                        LiveTvSource.refreshChannelsInBackground(context.filesDir)
-                        delay(3_500L)
-                        LiveTvSource.alternatives(channel, LiveTvSource.channels(context.filesDir))
-                    }
+                    // Use the engine API and respect its internal refresh interval.
+                    LiveTvSource.alternatives(
+                        channel,
+                        LiveTvSource.channels(context.filesDir, forceRefresh = true)
+                    )
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
