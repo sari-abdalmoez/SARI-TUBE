@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -140,13 +141,15 @@ fun LiveTvScreen(onBack: () -> Unit, favoritesOnly: Boolean = false) {
     var loadAttempt by remember { mutableIntStateOf(0) }
     var query by rememberSaveable { mutableStateOf("") }
     var selectedKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val listState = rememberLazyListState()
 
     LaunchedEffect(loadAttempt) {
         // The favorites screen needs no playlist: every favorite carries its own stream addresses.
         if (favoritesOnly) return@LaunchedEffect
         loadError = null
         try {
-            channels = LiveTvSource.channels(context.cacheDir)
+            channels = LiveTvSource.channels(context.filesDir)
+            LiveTvSource.refreshChannelsInBackground(context.filesDir)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -221,7 +224,7 @@ fun LiveTvScreen(onBack: () -> Unit, favoritesOnly: Boolean = false) {
                         )
                     }
                 } else {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(shown, key = { it.key }) { ch ->
                             ChannelRow(
                                 channel = ch,
@@ -340,7 +343,11 @@ fun LiveTvPlayer(channel: LiveChannel, onClose: () -> Unit) {
             while (next == null && session.canRefresh()) {
                 session.markRefreshed()
                 val extra = try {
-                    LiveTvSource.alternatives(channel, LiveTvSource.channels(context.cacheDir, forceRefresh = true))
+                    run {
+                        LiveTvSource.refreshChannelsInBackground(context.filesDir)
+                        delay(3_500L)
+                        LiveTvSource.alternatives(channel, LiveTvSource.channels(context.filesDir))
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
