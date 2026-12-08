@@ -64,8 +64,7 @@ fun FormatSheet(url: String, onDismiss: () -> Unit, onConfirm: (MediaOption) -> 
     var options by remember(url) { mutableStateOf(quick) }
     var refresh by remember(url) { mutableStateOf(0) }
 
-    LaunchedEffect(url, expanded, refresh) {
-        if (!expanded) return@LaunchedEffect
+    LaunchedEffect(url, refresh) {
         loading = true
         error = null
         try {
