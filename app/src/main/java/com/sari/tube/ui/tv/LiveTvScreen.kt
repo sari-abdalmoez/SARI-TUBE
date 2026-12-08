@@ -173,7 +173,223 @@ private fun matches(name: String, query: String): Boolean {
 private fun soundOf(text: String): String = SearchText.tokens(text).joinToString("") { SearchText.phoneticKey(it) }
 
 @Composable
-private fun ChannelRow(channel: LiveChannel, favorite: Boolean, onToggleFavorite: () -> Unit, onClick: () -> Unit) {
-    Row(Modifier.fillFillWidth(), Modifier.fillMaxWidth())
+private fun ChannelRow(
+    channel: LiveChannel,
+    favorite: Boolean,
+    onToggleFavorite: () -> Unit,
+    onClick: () -> Unit
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .clickable(onClick = onClick)
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier.size(48.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.background),
+            contentAlignment = Alignment.Center
+        ) {
+            if (channel.logo.isNotBlank()) {
+                AsyncImage(
+                    model = channel.logo,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.size(40.dp)
+                )
+            } else {
+                Image(
+                    painter = painterResource(R.drawable.ic_tv),
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    ),
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Text(
+            channel.name,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 15.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        IconButton(onClick = onToggleFavorite) {
+            Icon(
+                if (favorite) Icons.Filled.Favorite
+                else Icons.Outlined.FavoriteBorder,
+                contentDescription = if (favorite) "إزالة من المفضلة"
+                    else "إضافة إلى المفضلة",
+                tint = if (favorite) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
 }
 
+/**
+ * Plays one channel full screen (VideoPlayer already provides the full-screen mode).
+ *
+ * When a stream fails, or stays in buffering for [STALL_MS], the next address of the same channel is played.
+ * When the addresses run out, the playlist is read again and the channel is searched once more. This happens
+ * without user action; a message appears only when every option has been tried.
+ */
+@Composable
+fun LiveTvPlayer(channel: LiveChannel, onClose: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var session by remember(channel.key) { mutableStateOf(LiveStreamSession(channel)) }
+    var url by remember(channel.key) { mutableStateOf(session.next()) }
+    var attempt by remember(channel.key) { mutableIntStateOf(0) }
+    var player by remember(channel.key) { mutableStateOf<ExoPlayer?>(null) }
+    var recovering by remember(channel.key) { mutableStateOf(false) }
+    var gaveUp by remember(channel.key) { mutableStateOf(false) }
+    var recoverJob by remember(channel.key) { mutableStateOf<Job?>(null) }
+
+    /** Moves to another address of the channel. Only the address that failed can trigger it, so one failure switches once. */
+    fun recover(failedUrl: String) {
+        if (recovering || failedUrl != url) return
+        recovering = true
+        recoverJob = scope.launch {
+            var next = session.next()
+            while (next == null && session.canRefresh()) {
+                session.markRefreshed()
+                val extra = try {
+                    // Use the engine API and respect its internal refresh interval.
+                    LiveTvSource.refreshChannelsInBackground(context.filesDir)
+                    delay(3_500L)
+                    LiveTvSource.alternatives(
+                        channel,
+                        LiveTvSource.channels(context.filesDir)
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    emptyList()
+                }
+                session.offer(extra)
+                next = session.next()
+            }
+            recovering = false
+            if (next == null) {
+                gaveUp = true
+            } else {
+                url = next
+            }
+        }
+    }
+
+    DisposableEffect(channel.key, url, attempt) {
+        val current = url
+        if (current == null) {
+            gaveUp = true
+            return@DisposableEffect onDispose { }
+        }
+        val p = createLivePlayer(context)
+        p.setMediaItem(liveMediaItem(current))
+        p.prepare()
+        p.playWhenReady = true
+        player = p
+
+        var stallJob: Job? = null
+        val listener = object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                recover(current)
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                stallJob?.cancel()
+                stallJob = null
+                if (playbackState == Player.STATE_BUFFERING) {
+                    stallJob = scope.launch {
+                        delay(STALL_MS)
+                        recover(current)
+                    }
+                }
+            }
+        }
+        p.addListener(listener)
+        onDispose {
+            stallJob?.cancel()
+            p.removeListener(listener)
+            p.release()
+            player = null
+        }
+    }
+
+    // Nothing plays in the background: the stream pauses when the app leaves the screen.
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) player?.pause()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    BackHandler(onBack = onClose)
+
+    val current = player
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        if (current != null) {
+            VideoPlayer(
+                player = current,
+                title = channel.name,
+                onBack = onClose,
+                modifier = Modifier.fillMaxSize(),
+                errorMessage = if (gaveUp) "تعذّر تشغيل القناة حالياً. جرّب لاحقاً أو اختر قناة أخرى." else null,
+                onRetry = {
+                    recoverJob?.cancel()
+                    recovering = false
+                    gaveUp = false
+                    session = LiveStreamSession(channel)
+                    url = session.next()
+                    attempt++
+                }
+            )
+        } else {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = Color(0xFFFFB300))
+            }
+        }
+        if (recovering) {
+            Text(
+                "جارٍ البحث عن بث بديل…",
+                color = Color.White,
+                fontSize = 13.sp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 64.dp)
+                    .background(Color(0x99000000), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+private fun createLivePlayer(context: Context): ExoPlayer {
+    val http = DefaultHttpDataSource.Factory()
+        .setUserAgent(LIVE_UA)
+        .setAllowCrossProtocolRedirects(true)
+        .setConnectTimeoutMs(10_000)
+        .setReadTimeoutMs(10_000)
+    return ExoPlayer.Builder(context)
+        .setMediaSourceFactory(DefaultMediaSourceFactory(http))
+        .setAudioAttributes(AudioAttributes.DEFAULT, true)
+        .build()
+}
+
+private fun liveMediaItem(url: String): MediaItem {
+    val builder = MediaItem.Builder().setUri(url)
+    if (url.contains(".m3u8", ignoreCase = true)) builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+    return builder.build()
+}
