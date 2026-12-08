@@ -31,7 +31,7 @@
             android:name=".ui.ShareActivity"
             android:exported="true"
             android:excludeFromRecents="true"
-            android:theme="@android:style/Theme.NoDisplay">
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -39,9 +39,6 @@
             </intent-filter>
         </activity>
 
-        <service
-            android:name=".service.DownloadService"
-            android:exported="false"
-            android:foregroundServiceType="dataSync" />
+        <service android:name=".service.DownloadService" android:exported="false" android:foregroundServiceType="dataSync" />
     </application>
 </manifest>
