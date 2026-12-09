@@ -346,7 +346,7 @@ fun LiveTvPlayer(channel: LiveChannel, onClose: () -> Unit) {
                     // Use the engine API and respect its internal refresh interval.
                     LiveTvSource.alternatives(
                         channel,
-                        LiveTvSource.channels(context.filesDir, forceRefresh = true)
+                        LiveTvSource.channels(context.filesDir)
                     )
                 } catch (e: CancellationException) {
                     throw e
