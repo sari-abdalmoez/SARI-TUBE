@@ -24,7 +24,7 @@ class ShareActivity : ComponentActivity() {
             attributes = attributes.apply {
                 gravity = Gravity.BOTTOM
                 width = WindowManager.LayoutParams.MATCH_PARENT
-                height = WindowManager.LayoutParams.WRAP_CONTENT
+                height = WindowManager.LayoutParams.MATCH_PARENT
                 dimAmount = 0.58f
             }
         }
