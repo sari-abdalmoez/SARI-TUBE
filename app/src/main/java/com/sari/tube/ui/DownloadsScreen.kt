@@ -298,7 +298,7 @@ fun PlayScreen(onBack: () -> Unit) {
                         val chosen = filteredRecords.filter { it.id in selectedIds }
                         chosen.forEach { rec ->
                             // Removes the file itself when the app owns it; otherwise only the list entry.
-                            runCatching { context.contentResolver.delete(Uri.parse(rec.uri), null, null) }
+                            // Keep the downloaded media file; remove only its history entry.
                             HistoryStore.remove(context, rec.id)
                         }
                         records = records.filterNot { r -> chosen.any { it.id == r.id } }
